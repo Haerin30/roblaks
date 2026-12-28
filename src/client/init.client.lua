@@ -321,13 +321,17 @@ crosshair.BorderSizePixel = 0
 crosshair.Parent = gui
 addHairline(crosshair, Color3.new(0, 0, 0), 0.45, 1)
 
--- Invisible modal cursor-unlock toggle button
+-- In-viewport invisible modal button so Roblox's first-person CameraModule reliably frees the cursor!
 local cursorUnlockBtn = Instance.new("TextButton")
-cursorUnlockBtn.Size = UDim2.fromOffset(1, 1)
-cursorUnlockBtn.Position = UDim2.fromOffset(-10, -10)
+cursorUnlockBtn.Name = "ModalCursorUnlock"
+cursorUnlockBtn.Size = UDim2.fromOffset(2, 2)
+cursorUnlockBtn.Position = UDim2.fromOffset(0, 0)
 cursorUnlockBtn.BackgroundTransparency = 1
 cursorUnlockBtn.Text = ""
+cursorUnlockBtn.Active = false
+cursorUnlockBtn.Selectable = false
 cursorUnlockBtn.Modal = true
+cursorUnlockBtn.ZIndex = 0
 cursorUnlockBtn.Visible = false
 cursorUnlockBtn.Parent = gui
 
@@ -1021,25 +1025,53 @@ end)
 rmDismissBtn.ZIndex = 23
 
 -- ===== CURSOR & BLUR SYNCHRONIZATION =====
+local function isCursorFree(): boolean
+	return cursorUnlocked
+		or overlayRoot.Visible
+		or reportBackdrop.Visible
+		or WorkZoomController.isActive()
+		or DialogueController.isActive()
+end
+
+local function applyCursorHardwareState()
+	local free = isCursorFree()
+	cursorUnlockBtn.Visible = free
+	if free then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
+	elseif settings.FirstPerson then
+		UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+		UserInputService.MouseIconEnabled = false
+	else
+		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+		UserInputService.MouseIconEnabled = true
+	end
+end
+
 local function syncCursorState()
 	local zoomActive = WorkZoomController.isActive()
-	local chatActive = DialogueController.isActive()
 	local anyOverlay = overlayRoot.Visible or reportBackdrop.Visible
-	local free = cursorUnlocked or anyOverlay or zoomActive or chatActive
-	cursorUnlockBtn.Visible = free
-	UserInputService.MouseIconEnabled = free or (not settings.FirstPerson)
+	local free = isCursorFree()
+	applyCursorHardwareState()
 	crosshair.Visible = settings.Crosshair and not free
 	hudLayer.Visible = not anyOverlay and not zoomActive
 	setBlurEnabled(anyOverlay, if overlayRoot.Visible then 18 else 14)
 end
 
+-- Run right after Roblox's built-in CameraModule every frame so lock/free + cursor hide NEVER gets overwritten!
+RunService:BindToRenderStep("WifiSimCursorControl", Enum.RenderPriority.Camera.Value + 5, function()
+	applyCursorHardwareState()
+end)
+
 closeReportCard = function()
 	reportBackdrop.Visible = false
+	cursorUnlocked = false
 	syncCursorState()
 end
 
 closeOverlay = function()
 	overlayRoot.Visible = false
+	cursorUnlocked = false
 	syncCursorState()
 end
 
@@ -1311,10 +1343,26 @@ end)
 
 -- ===== KEYBINDS =====
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if gameProcessed or WorkZoomController.isActive() then
+	if UserInputService:GetFocusedTextBox() ~= nil then
+		return
+	end
+	if WorkZoomController.isActive() then
 		return
 	end
 	local kc = input.KeyCode
+	-- Handle LeftControl BEFORE gameProcessed so Roblox Studio / CoreGui never swallows cursor toggle!
+	if kc == Enum.KeyCode.LeftControl then
+		if overlayRoot.Visible or reportBackdrop.Visible or DialogueController.isActive() then
+			return
+		end
+		cursorUnlocked = not cursorUnlocked
+		syncCursorState()
+		showToast("info", if cursorUnlocked then "Cursor FREED — click HUD buttons ([LCtrl] to lock)" else "Cursor LOCKED & hidden")
+		return
+	end
+	if gameProcessed then
+		return
+	end
 	if kc == Enum.KeyCode.J then
 		if overlayRoot.Visible and activeTabId == "Dispatch" then
 			closeOverlay()
@@ -1327,15 +1375,14 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		else
 			openOverlayTab("Settings")
 		end
-	elseif kc == Enum.KeyCode.LeftControl or kc == Enum.KeyCode.Tab then
-		cursorUnlocked = not cursorUnlocked
-		syncCursorState()
-		showToast("info", if cursorUnlocked then "Cursor freed — click HUD buttons ([LCtrl] to lock)" else "Cursor locked & hidden")
 	elseif kc == Enum.KeyCode.Escape then
 		if reportBackdrop.Visible then
 			closeReportCard()
 		elseif overlayRoot.Visible then
 			closeOverlay()
+		elseif cursorUnlocked then
+			cursorUnlocked = false
+			syncCursorState()
 		end
 	elseif kc == Enum.KeyCode.F and currentSeat then
 		Net.getEvent("RequestAction"):FireServer("EXIT_VAN")

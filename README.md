@@ -1,11 +1,11 @@
 # WiFi Service Simulator (Roblox)
 
-> **Current Version:** `v0.2.1`
+> **Current Version:** `v0.2.2`
 > **Genre:** Realistic-lite ISP Field Technician Simulator (Solo / 1–4 Player Co-op)
 
 A stylized low-poly Roblox simulator set in an expanded Philippine barangay (**Brgy. San Isidro**) where you run a **ByteLink Fiber** branch, greet walk-in customers and phone callers modeled after your real Roblox friends, drive your Service Van alongside passing Jeepneys and Tricycles, shout **"Ayo! Tao po!"** at client gates, climb a yellow extension ladder up concrete utility posts (**Poste NAP-01 / NAP-02 / NAP-03**) to patch overhead fiber drops, wire indoor ONTs/Routers/PCs/Smart TVs up close, chat with neighbors, and earn payouts + tips!
 
-## Features (`v0.2.1`)
+## Features (`v0.2.2`)
 - **Expanded Philippine Barangay (`560×440`):** 3 playable client houses (**Lot 2**, **Lot 4**, and **Lot 8, Maple St**) each paired with its own street utility pole (`NAP-01`, `NAP-02`, `NAP-03`), plus **Barangay Welcome Arch**, **Panaderia ni Mang Boy**, **ByteLink Fiber Branch & Parking Bay**, **Ate Liza's Sari-Sari Store**, **Covered Basketball Court**, **Waiting Shed**, and neighbor residences.
 - **Filipino `"Ayo!"` Gate Tradition:** Client gates start closed — press `[E] Shout "Ayo! Tao po!"` at the front steel gate and watch the homeowner walk out the front door, wave, slide open the gate, and welcome you inside!
 - **Animated NPCs, Street Pedestrians & Walk-In Customers:** Procedural `Motor6D` walking, breathing, waving, and talking animations across R15/R6 friend avatars and fallback rigs. Walk-in customers stroll along the sidewalk right through the office front door to the reception counter, and 5 neighborhood friends walk the sidewalks of Maple St.

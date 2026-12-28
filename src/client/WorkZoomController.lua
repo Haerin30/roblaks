@@ -414,13 +414,16 @@ function WorkZoomController.init(parentGui: ScreenGui, stateCb: (boolean) -> ())
 	rootGui = parentGui
 	onZoomStateChanged = stateCb
 
-	-- Hidden modal button guarantees mouse cursor unlocks immediately during zoomed wiring!
+	-- In-viewport modal button guarantees Roblox CameraModule unlocks cursor during zoomed wiring!
 	local ub = Instance.new("TextButton")
-	ub.Size = UDim2.fromOffset(1, 1)
-	ub.Position = UDim2.fromOffset(-10, -10)
+	ub.Size = UDim2.fromOffset(2, 2)
+	ub.Position = UDim2.fromOffset(0, 0)
 	ub.BackgroundTransparency = 1
 	ub.Text = ""
+	ub.Active = false
+	ub.Selectable = false
 	ub.Modal = true
+	ub.ZIndex = 0
 	ub.Visible = false
 	ub.Parent = parentGui
 	unlockBtn = ub
