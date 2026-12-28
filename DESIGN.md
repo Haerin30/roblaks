@@ -1,7 +1,7 @@
 # WiFi Service Simulator — System Design Document
 
-> **Status:** Approved v0.1 — Building Vertical Slice (`0.1.0`)
-> **Target Version:** `0.1.0` (Vertical Slice) → `0.4.0` (Full Core Loop)
+> **Status:** Active Build — `v0.2.0` (Expanded Barangay, Animated NPCs, Passing Traffic, `"Ayo!"` Gate Tradition & NPC Conversations)
+> **Target Version:** `0.1.0` (Vertical Slice) → `0.2.0` (Living Barangay & Multi-House World) → `0.4.0` (Full Core Loop)
 > **Genre:** Realistic-lite ISP Field Technician Simulator (Solo / 1–4 Player Co-op)
 > **Camera:** First-Person Only (`CameraMode.LockFirstPerson`)
 > **Art Direction:** Stylized Low-Poly (clean geometry, readable silhouettes, color-coded cables & LEDs)

@@ -204,8 +204,8 @@ function VehicleService.spawnBasicVan(parent: Instance, onAction: (Player, strin
 	local van = Instance.new("Model")
 	van.Name = "BasicServiceVan"
 
-	-- Parked cleanly outside Branch #1 facing East (+X) toward Client House #1
-	local startCF = CFrame.new(-22, 2.35, -6.2) * CFrame.Angles(0, math.rad(-90), 0)
+	-- Parked cleanly in the ByteLink Branch Parking Bay (X = -56, Z = -24.5) facing South (+Z) onto Maple St!
+	local startCF = CFrame.new(-56, 2.35, -24.5) * CFrame.Angles(0, math.pi, 0)
 
 	-- Narrower chassis (X = ±2.65) so vertical wheels at X = ±3.18 sit cleanly outside with ZERO clipping!
 	local chassis = Instance.new("Part")
@@ -459,7 +459,7 @@ function VehicleService.spawnBasicVan(parent: Instance, onAction: (Player, strin
 	bodyGyro.CFrame = startCF
 	bodyGyro.Parent = chassis
 
-	local heading = -math.pi * 0.5
+	local heading = math.pi
 	local currentSpeed = 0
 
 	RunService.Heartbeat:Connect(function(dt)

@@ -4,6 +4,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Constants = require(Shared:WaitForChild("Constants"))
+local NpcAnimator = require(script.Parent.NpcAnimator)
 
 export type FriendEntry = {
 	Id: number,
@@ -12,8 +13,22 @@ export type FriendEntry = {
 
 local FriendNpcService = {}
 
+local FALLBACK_NAMES = {
+	"Kuya Jun",
+	"Ate Marites",
+	"Carlo",
+	"Bea",
+	"Mang Boy",
+	"Jomar",
+	"Ate Grace",
+	"Miguel",
+	"Tito Rey",
+	"Clarisse",
+}
+
 local cachedFriends: { FriendEntry } = {}
 local nextIndex = 1
+local fallbackNameIdx = 1
 local loadedForAny = false
 local loadedCallbacks: { () -> () } = {}
 
@@ -24,11 +39,22 @@ local function shuffle(list: { FriendEntry })
 	end
 end
 
-local function makeFallbackNpc(parent: Instance, name: string, floorPos: Vector3, lookAt: Vector3, shirtColor: Color3?): (Model, BasePart)
+-- Articulated Motor6D fallback rig so offline / Local Server NPCs have full walking, breathing & waving limb animations!
+local function makeArticulatedFallbackNpc(
+	parent: Instance,
+	name: string,
+	floorPos: Vector3,
+	lookAt: Vector3,
+	shirtColor: Color3?
+): (Model, BasePart, BasePart)
 	local npc = Instance.new("Model")
 	npc.Name = name
 
-	local function part(pName: string, size: Vector3, yOffset: number, col: Color3, shape: Enum.PartType?): Part
+	local skin = Color3.fromRGB(232, 192, 158)
+	local pants = Color3.fromRGB(46, 62, 92)
+	local shirt = shirtColor or Color3.fromRGB(58, 148, 214)
+
+	local function makeLimb(pName: string, size: Vector3, col: Color3, anchored: boolean, shape: Enum.PartType?): Part
 		local p = Instance.new("Part")
 		p.Name = pName
 		p.Size = size
@@ -37,23 +63,59 @@ local function makeFallbackNpc(parent: Instance, name: string, floorPos: Vector3
 		if shape then
 			p.Shape = shape
 		end
-		p.Anchored = true
+		p.Anchored = anchored
 		p.CanCollide = false
+		p.Massless = not anchored
 		p.TopSurface = Enum.SurfaceType.Smooth
 		p.BottomSurface = Enum.SurfaceType.Smooth
-		local dirPos = Vector3.new(lookAt.X, floorPos.Y + yOffset, lookAt.Z)
-		local myPos = Vector3.new(floorPos.X, floorPos.Y + yOffset, floorPos.Z)
-		p.CFrame = CFrame.lookAt(myPos, dirPos)
 		p.Parent = npc
 		return p
 	end
 
-	local legs = part("Legs", Vector3.new(1.4, 2.2, 0.85), 1.1, Color3.fromRGB(48, 66, 98))
-	local torso = part("Torso", Vector3.new(1.7, 2.1, 0.95), 3.25, shirtColor or Color3.fromRGB(224, 128, 64))
-	part("Head", Vector3.new(1.2, 1.2, 1.2), 4.95, Color3.fromRGB(235, 198, 166), Enum.PartType.Ball)
-	npc.PrimaryPart = legs
+	local function attachMotor(mName: string, part0: BasePart, part1: BasePart, c0: CFrame, c1: CFrame)
+		local m = Instance.new("Motor6D")
+		m.Name = mName
+		m.Part0 = part0
+		m.Part1 = part1
+		m.C0 = c0
+		m.C1 = c1
+		m.Parent = part1
+	end
+
+	-- FootOffset = 3.0 (Root center at Y = floor + 3.0; legs extend down 2.0 from hip at -1.0 -> feet touch floor + 0.0!)
+	local root = makeLimb("HumanoidRootPart", Vector3.new(1.6, 2.0, 0.9), shirt, true)
+	root.Transparency = 1
+	local torso = makeLimb("UpperTorso", Vector3.new(1.75, 2.0, 0.92), shirt, false)
+	local head = makeLimb("Head", Vector3.new(1.22, 1.22, 1.22), skin, false, Enum.PartType.Ball)
+	local lArm = makeLimb("LeftUpperArm", Vector3.new(0.62, 1.85, 0.62), skin, false)
+	local rArm = makeLimb("RightUpperArm", Vector3.new(0.62, 1.85, 0.62), skin, false)
+	local lLeg = makeLimb("LeftUpperLeg", Vector3.new(0.76, 2.0, 0.78), pants, false)
+	local rLeg = makeLimb("RightUpperLeg", Vector3.new(0.76, 2.0, 0.78), pants, false)
+
+	-- Cute hair cap so direction is super readable
+	local hair = makeLimb("Hair", Vector3.new(1.26, 0.48, 1.28), Color3.fromRGB(36, 32, 30), false)
+	hair.CFrame = head.CFrame * CFrame.new(0, 0.42, 0.06)
+	local hw = Instance.new("WeldConstraint")
+	hw.Part0 = head
+	hw.Part1 = hair
+	hw.Parent = head
+
+	attachMotor("Waist", root, torso, CFrame.new(0, 0, 0), CFrame.new(0, 0, 0))
+	attachMotor("Neck", torso, head, CFrame.new(0, 1.05, 0), CFrame.new(0, -0.55, 0))
+	attachMotor("LeftShoulder", torso, lArm, CFrame.new(-1.22, 0.82, 0), CFrame.new(0, 0.76, 0))
+	attachMotor("RightShoulder", torso, rArm, CFrame.new(1.22, 0.82, 0), CFrame.new(0, 0.76, 0))
+	attachMotor("LeftHip", torso, lLeg, CFrame.new(-0.44, -1.0, 0), CFrame.new(0, 1.0, 0))
+	attachMotor("RightHip", torso, rLeg, CFrame.new(0.44, -1.0, 0), CFrame.new(0, 1.0, 0))
+
+	npc.PrimaryPart = root
+	npc:SetAttribute("FootOffset", 3.0)
+	local startPos = Vector3.new(floorPos.X, floorPos.Y + 3.0, floorPos.Z)
+	local facePos = Vector3.new(lookAt.X, floorPos.Y + 3.0, lookAt.Z)
+	npc:PivotTo(CFrame.lookAt(startPos, facePos))
 	npc.Parent = parent
-	return npc, torso
+
+	NpcAnimator.register(npc, floorPos, lookAt, "IDLE")
+	return npc, torso, head
 end
 
 function FriendNpcService.onLoaded(cb: () -> ())
@@ -64,7 +126,6 @@ function FriendNpcService.onLoaded(cb: () -> ())
 end
 
 function FriendNpcService.loadFriendsFor(player: Player)
-	-- Only fetch once per server session (or if cache is empty)
 	if loadedForAny and #cachedFriends > 0 then
 		return
 	end
@@ -72,7 +133,6 @@ function FriendNpcService.loadFriendsFor(player: Player)
 	task.spawn(function()
 		local results: { FriendEntry } = {}
 
-		-- 1. Try fetching the signed-in player's real Roblox friends list
 		if player.UserId > 0 then
 			local ok, pages = pcall(function()
 				return Players:GetFriendsAsync(player.UserId)
@@ -102,7 +162,6 @@ function FriendNpcService.loadFriendsFor(player: Player)
 			end
 		end
 
-		-- 2. Include any manually pinned UserIds from Constants.PINNED_FRIEND_IDS
 		for _, uid in ipairs(Constants.PINNED_FRIEND_IDS) do
 			if uid > 0 then
 				local ok, uname = pcall(function()
@@ -125,7 +184,7 @@ function FriendNpcService.loadFriendsFor(player: Player)
 				task.spawn(cb)
 			end
 		else
-			print("[FriendNpcService] No Roblox friends fetched (offline/local test?) — using fallback NPCs.")
+			print("[FriendNpcService] No Roblox friends fetched (offline/local test?) — using articulated fallback NPCs.")
 		end
 	end)
 end
@@ -137,6 +196,16 @@ function FriendNpcService.pickNextFriend(): FriendEntry?
 	local entry = cachedFriends[nextIndex]
 	nextIndex = (nextIndex % #cachedFriends) + 1
 	return entry
+end
+
+function FriendNpcService.pickFriendOrFallbackName(): (FriendEntry?, string)
+	local f = FriendNpcService.pickNextFriend()
+	if f then
+		return f, f.Name
+	end
+	local name = FALLBACK_NAMES[fallbackNameIdx]
+	fallbackNameIdx = (fallbackNameIdx % #FALLBACK_NAMES) + 1
+	return nil, name
 end
 
 function FriendNpcService.spawnFriendRig(
@@ -156,7 +225,6 @@ function FriendNpcService.spawnFriendRig(
 			local hum = rig:FindFirstChildOfClass("Humanoid")
 			local root = rig:FindFirstChild("HumanoidRootPart") :: BasePart?
 			if root then
-				-- Anchor root and disable collisions on accessories so NPCs stand crisply without jitter
 				for _, desc in ipairs(rig:GetDescendants()) do
 					if desc:IsA("BasePart") then
 						desc.CanCollide = false
@@ -175,13 +243,16 @@ function FriendNpcService.spawnFriendRig(
 
 				rig.Parent = parent
 
-				-- Place feet cleanly flush on floorPos.Y facing lookAt
 				local bbCF, bbSize = rig:GetBoundingBox()
-				local bottomOffset = root.Position.Y - (bbCF.Position.Y - bbSize.Y * 0.5)
-				local targetY = floorPos.Y + math.max(2.0, bottomOffset)
+				local bottomOffset = math.max(2.0, root.Position.Y - (bbCF.Position.Y - bbSize.Y * 0.5))
+				rig:SetAttribute("FootOffset", bottomOffset)
+
+				local targetY = floorPos.Y + bottomOffset
 				local myPos = Vector3.new(floorPos.X, targetY, floorPos.Z)
 				local facePos = Vector3.new(lookAt.X, targetY, lookAt.Z)
 				rig:PivotTo(CFrame.lookAt(myPos, facePos))
+
+				NpcAnimator.register(rig, floorPos, lookAt, "IDLE")
 
 				local head = (rig:FindFirstChild("Head") :: BasePart?) or root
 				local torso = (rig:FindFirstChild("UpperTorso") or rig:FindFirstChild("Torso") or root) :: BasePart
@@ -192,10 +263,7 @@ function FriendNpcService.spawnFriendRig(
 		end
 	end
 
-	-- Fallback stylized NPC when offline or testing in Local Server without UserIds
-	local fbModel, fbTorso = makeFallbackNpc(parent, modelName, floorPos, lookAt, fallbackShirtColor)
-	local fbHead = (fbModel:FindFirstChild("Head") :: BasePart?) or fbTorso
-	return fbModel, fbTorso, fbHead
+	return makeArticulatedFallbackNpc(parent, modelName, floorPos, lookAt, fallbackShirtColor)
 end
 
 return FriendNpcService

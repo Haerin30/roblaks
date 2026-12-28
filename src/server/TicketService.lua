@@ -20,11 +20,14 @@ local pendingFriend: FriendNpcService.FriendEntry? = nil
 local activePreset: Types.FaultPreset? = nil
 local activeFriend: FriendNpcService.FriendEntry? = nil
 local activeStartedAt: number = 0
+local ayoInProgress = false
 
-local function clonePresetWithFriend(base: Types.FaultPreset, friendInfo: FriendNpcService.FriendEntry?): Types.FaultPreset
+local function clonePresetWithFriend(base: Types.FaultPreset, friendInfo: FriendNpcService.FriendEntry?, fallbackName: string?): Types.FaultPreset
 	local copy = table.clone(base)
 	if friendInfo then
 		copy.ClientName = friendInfo.Name
+	elseif fallbackName then
+		copy.ClientName = fallbackName
 	end
 	return copy
 end
@@ -39,6 +42,7 @@ local function toSnapshot(preset: Types.FaultPreset?, startedAt: number): Types.
 	end
 	return {
 		Id = preset.Id,
+		HouseId = preset.HouseId,
 		Source = preset.Source,
 		ClientName = preset.ClientName,
 		Address = preset.Address,
@@ -70,14 +74,17 @@ function TicketService.syncVisuals()
 		if pendingPreset then pendingPreset.Source else nil,
 		activePreset ~= nil,
 		if pendingPreset then pendingPreset.Title else nil,
-		pendingFriend
+		pendingFriend,
+		if pendingPreset then pendingPreset.ClientName else nil
 	)
 	TownService.updateHouseVisuals(
+		if activePreset then activePreset.HouseId else nil,
 		JobValidatorService.getState(),
 		leds,
 		activePreset ~= nil,
 		CompanyStateService.isNapOpen(),
-		CompanyStateService.isLadderPlaced()
+		CompanyStateService.getPlacedHouseId(),
+		CompanyStateService.isGateUnlocked()
 	)
 end
 
@@ -86,7 +93,7 @@ function TicketService.refreshPendingWithFriend()
 		local f = FriendNpcService.pickNextFriend()
 		if f then
 			pendingFriend = f
-			pendingPreset = clonePresetWithFriend(pendingPreset, f)
+			pendingPreset = clonePresetWithFriend(pendingPreset, f, nil)
 			TicketService.syncVisuals()
 			CompanyStateService.broadcast()
 		end
@@ -100,32 +107,76 @@ function TicketService.queueNextTicket()
 	local list = Faults.Presets
 	local base = list[nextPresetIndex]
 	nextPresetIndex = (nextPresetIndex % #list) + 1
-	pendingFriend = FriendNpcService.pickNextFriend()
-	pendingPreset = clonePresetWithFriend(base, pendingFriend)
+	local friend, dispName = FriendNpcService.pickFriendOrFallbackName()
+	pendingFriend = friend
+	pendingPreset = clonePresetWithFriend(base, friend, dispName)
 	TicketService.syncVisuals()
 	CompanyStateService.broadcast()
 	local who = if pendingPreset then pendingPreset.ClientName else "A client"
-	local label = if pendingPreset.Source == "PHONE" then who .. " is calling at Reception Phone!" else who .. " walked into the Branch Desk!"
+	local label = if pendingPreset.Source == "PHONE"
+		then who .. " is calling on the Reception Phone!"
+		else who .. " is walking into the ByteLink Office!"
 	CompanyStateService.notify(nil, "info", label)
 end
 
-function TicketService.acceptPending(player: Player): (boolean, string)
+function TicketService.acceptPending(_player: Player): (boolean, string)
 	if activePreset then
 		return false, "Already have an active ticket. Finish or abandon it first."
 	end
 	if not pendingPreset then
 		return false, "No incoming ticket right now."
 	end
+	local wasWalkIn = pendingPreset.Source == "WALK_IN"
 	activePreset = pendingPreset
 	activeFriend = pendingFriend
 	pendingPreset = nil
 	pendingFriend = nil
 	activeStartedAt = os.clock()
+	ayoInProgress = false
+
+	CompanyStateService.setGateUnlocked(false)
+	CompanyStateService.setNapOpen(false)
 	JobValidatorService.applyState(activePreset.InitialState)
-	TownService.setHomeownerNpc(activeFriend, activePreset.ClientName)
+
+	if wasWalkIn then
+		TownService.sendWalkInCustomerHome()
+	end
+	TownService.setHomeownerNpc(activePreset.HouseId, activeFriend, activePreset.ClientName)
 	TicketService.syncVisuals()
 	CompanyStateService.broadcast()
-	return true, "Accepted: " .. activePreset.Title .. " for " .. activePreset.ClientName .. "."
+	return true, 'Accepted: ' .. activePreset.Title .. '! Drive to ' .. activePreset.Address .. ' and shout "Ayo!" at the gate.'
+end
+
+function TicketService.handleShoutAyo(player: Player, houseId: string, onGreetingReady: ((Player, Types.FaultPreset) -> ())?)
+	if not activePreset or activePreset.HouseId ~= houseId then
+		local replies = {
+			'Neighbor: "Ayo! Wala pong sira WiFi namin dito boss, sa kabilang lote po ata!"',
+			'Neighbor: "Tao po? Ay okay pa net namin, check niyo po yung address sa ticket!"',
+			'Neighbor: "Sandali nagluluto pa ako! Wala kaming tinawag na WiFi repair ngayon!"',
+		}
+		CompanyStateService.notify(player, "info", 'You shouted "AYO! Tao po!" — ' .. replies[math.random(1, #replies)])
+		return
+	end
+
+	if CompanyStateService.isGateUnlocked() or ayoInProgress then
+		return
+	end
+
+	ayoInProgress = true
+	local preset = activePreset
+	CompanyStateService.notify(nil, "info", player.DisplayName .. ': "AYO! AYO! Tao po! ByteLink WiFi Service po!"')
+
+	TownService.playAyoGateGreeting(preset.HouseId, preset.ClientName, function()
+		ayoInProgress = false
+		if activePreset == preset then
+			CompanyStateService.setGateUnlocked(true)
+			TicketService.syncVisuals()
+			CompanyStateService.notify(nil, "success", preset.ClientName .. " opened the gate! You can now inspect & wire " .. preset.Address .. ".")
+			if onGreetingReady then
+				onGreetingReady(player, preset)
+			end
+		end
+	end)
 end
 
 function TicketService.runTestPreview(player: Player)
@@ -138,9 +189,8 @@ function TicketService.runTestPreview(player: Player)
 	Net.getEvent("JobReport"):FireClient(player, report)
 end
 
-function TicketService.submitActiveJob(player: Player)
+function TicketService.submitActiveJob(_player: Player)
 	if not activePreset then
-		CompanyStateService.notify(player, "warn", "No active job to submit.")
 		return
 	end
 	local preset = activePreset
@@ -156,7 +206,10 @@ function TicketService.submitActiveJob(player: Player)
 	activePreset = nil
 	activeFriend = nil
 	activeStartedAt = 0
-	TownService.setHomeownerNpc(nil, nil)
+	ayoInProgress = false
+	CompanyStateService.setGateUnlocked(false)
+	CompanyStateService.setNapOpen(false)
+	TownService.setHomeownerNpc(nil, nil, nil)
 	JobValidatorService.resetIdle()
 	TicketService.syncVisuals()
 
@@ -168,16 +221,18 @@ function TicketService.submitActiveJob(player: Player)
 	end)
 end
 
-function TicketService.abandonActiveJob(player: Player)
+function TicketService.abandonActiveJob(_player: Player)
 	if not activePreset then
-		CompanyStateService.notify(player, "warn", "No active job to abandon.")
 		return
 	end
 	local preset = activePreset
 	activePreset = nil
 	activeFriend = nil
 	activeStartedAt = 0
-	TownService.setHomeownerNpc(nil, nil)
+	ayoInProgress = false
+	CompanyStateService.setGateUnlocked(false)
+	CompanyStateService.setNapOpen(false)
+	TownService.setHomeownerNpc(nil, nil, nil)
 	CompanyStateService.addReputation(Constants.ABANDON_REP_PENALTY)
 	JobValidatorService.resetIdle()
 	TicketService.syncVisuals()

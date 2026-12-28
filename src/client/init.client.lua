@@ -20,6 +20,7 @@ local Types = require(Shared:WaitForChild("Types"))
 local Net = require(Shared:WaitForChild("Net"))
 local Items = require(Shared:WaitForChild("Registries"):WaitForChild("Items"))
 local WorkZoomController = require(script.WorkZoomController)
+local DialogueController = require(script.DialogueController)
 
 local snapshot: Types.CompanySnapshot? = nil
 local currentSeat: VehicleSeat? = nil
@@ -442,7 +443,10 @@ local function showToast(kind: string, text: string)
 		toastStroke.Transparency = 0.45
 		toastLbl.TextColor3 = COL_TEXT
 	end
-	toastFrame.Position = if currentSeat then UDim2.new(0.5, 0, 1, -152) else UDim2.new(0.5, 0, 1, -96)
+	toastFrame.Position = if DialogueController.isActive()
+		then UDim2.new(0.5, 0, 0, 100)
+		elseif currentSeat then UDim2.new(0.5, 0, 1, -152)
+		else UDim2.new(0.5, 0, 1, -96)
 	toastFrame.Visible = true
 	task.delay(3.8, function()
 		if toastToken == myToken then
@@ -466,7 +470,8 @@ local allModals: { [string]: Frame } = {}
 -- Central cursor lock/free + auto-hide controller
 local function syncCursorState()
 	local zoomActive = WorkZoomController.isActive()
-	local free = cursorUnlocked or modalDim.Visible or zoomActive
+	local chatActive = DialogueController.isActive()
+	local free = cursorUnlocked or modalDim.Visible or zoomActive or chatActive
 	cursorUnlockBtn.Visible = free
 	UserInputService.MouseIconEnabled = free or (not settings.FirstPerson)
 	crosshair.Visible = settings.Crosshair and not free
@@ -655,6 +660,9 @@ infoContentLbl.TextYAlignment = Enum.TextYAlignment.Top
 
 -- ===== MODAL OPENERS =====
 local function showModalFrame(frame: Frame)
+	if DialogueController.isActive() then
+		DialogueController.close(true)
+	end
 	for _, m in pairs(allModals) do
 		m.Visible = false
 	end
@@ -740,9 +748,9 @@ openModalByName = function(name: string)
 		infoTitleLbl.Text = "Service Van"
 		local cargo = if snapshot then snapshot.VanCargoCount else 0
 		local limit = if snapshot then snapshot.VanCargoLimit else 10
-		local lad = if snapshot and snapshot.HasLadder then "Carried in Hotbar" elseif snapshot and snapshot.LadderPlaced then "Placed at Poste NAP-01" else "Stowed on Van Roof [G]"
+		local lad = if snapshot and snapshot.HasLadder then "Carried in Hotbar" elseif snapshot and snapshot.LadderPlaced then "Placed at Utility Pole" else "Stowed on Van Roof [G]"
 		infoContentLbl.Text = string.format(
-			"Basic Service Van (Lv.%d)\n\nCargo Rack: %d / %d items\nExtension Ladder: %s\n\nControls:\n• [E] Front Door — Drive Van\n• [F] or [Space] — Exit Van\n• [E] Rear Doors — Open / Close Cargo\n• [G] Roof Rack — Take / Stow Ladder",
+			"Basic Service Van (Lv.%d)\n\nCargo Rack: %d / %d items\nExtension Ladder: %s\n\nControls:\n• [E] Front Door — Drive Van (Watch for Jeepneys & Trikes!)\n• [F] or [Space] — Exit Van\n• [E] Rear Doors — Open / Close Cargo\n• [G] Roof Rack — Take / Stow Ladder",
 			if snapshot then snapshot.VanLevel else 1,
 			cargo,
 			limit,
@@ -765,7 +773,7 @@ openModalByName = function(name: string)
 	elseif name == "Help" then
 		infoTitleLbl.Text = "Field Guide"
 		infoContentLbl.Text =
-			"Quick Tech Workflow:\n1. Answer Phone / Walk-In Friend at Desk [E]\n2. Grab ONT, Router & Cables off Shelves [E]\n3. Take Yellow Ladder from Van Roof [G]\n4. Drive to Lot 4, Maple St [E / WASD / F]\n5. Place Ladder under Poste NAP-01 [E], Climb & Patch Fiber [E / R]\n6. Wire ONT, Power, WAN, PC LAN & TV LAN up close\n7. Test [E] & Submit [F] at Job Tablet!\n\nPress [Left Ctrl] or [Tab] anytime to free/lock cursor."
+			'Quick Tech Workflow:\n1. Answer Phone or Talk [E] to Walk-In Friend entering Office\n2. Grab Gear off Shelves [E] & Yellow Ladder off Van Roof [G]\n3. Drive down Maple St to Lot 2, Lot 4, or Lot 8\n4. Shout "Ayo! Tao po!" [E] at Client Gate so they open up!\n5. Place Ladder at Poste NAP-01/02/03 [E], Climb & Patch Fiber [R]\n6. Wire ONT, Power, WAN, PC LAN & TV LAN, then Submit [F]!\n\nTalk [E] to any Neighbor or buy Merienda speed boosts! [LCtrl] Cursor.'
 		showModalFrame(infoOuter)
 	end
 end
@@ -833,7 +841,8 @@ local function refreshHUD()
 	refreshShopStock()
 
 	if snapshot.ActiveTicket then
-		activeBannerLbl.Text = "JOB: " .. snapshot.ActiveTicket.Title .. "  •  " .. snapshot.ActiveTicket.Address
+		local gateHint = if snapshot.GateUnlocked then snapshot.ActiveTicket.Address else ('Shout "Ayo!" @ ' .. snapshot.ActiveTicket.Address)
+		activeBannerLbl.Text = "JOB: " .. snapshot.ActiveTicket.Title .. "  •  " .. gateHint
 		activeBannerLbl.TextColor3 = Color3.fromRGB(130, 224, 255)
 	elseif snapshot.PendingTicket then
 		local who = snapshot.PendingTicket.ClientName
@@ -877,7 +886,8 @@ RunService.RenderStepped:Connect(function()
 			clientTicketStart = os.clock()
 		end
 		local remaining = math.max(0, math.floor(t.SLASeconds - (os.clock() - clientTicketStart)))
-		activeBannerLbl.Text = string.format("JOB: %s  •  SLA: %ds  •  [LCtrl] Cursor", t.Title, remaining)
+		local stepHint = if snapshot.GateUnlocked then t.Address else ('Shout "Ayo!" @ ' .. t.Address)
+		activeBannerLbl.Text = string.format("JOB: %s  •  %s  •  SLA: %ds", t.Title, stepHint, remaining)
 	else
 		lastActiveId = nil
 	end
@@ -930,10 +940,22 @@ Net.getEvent("JobReport").OnClientEvent:Connect(function(report: Types.JobReport
 	openReportModal(report)
 end)
 
+-- Initialize transparent frosted-glass NPC conversation UI
+DialogueController.init(gui, function(chatActive: boolean)
+	if chatActive and modalDim.Visible then
+		for _, m in pairs(allModals) do
+			m.Visible = false
+		end
+		modalDim.Visible = false
+	end
+	syncCursorState()
+end)
+
 -- Initialize detailed close-up zoom workstation controller
 WorkZoomController.init(gui, function(zoomActive: boolean)
 	if zoomActive then
 		closeAllModals()
+		DialogueController.close(true)
 	end
 	topBar.Visible = not zoomActive
 	activeBanner.Visible = not zoomActive

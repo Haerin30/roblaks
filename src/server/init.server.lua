@@ -5,6 +5,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Shared = ReplicatedStorage:WaitForChild("Shared")
 local Constants = require(Shared:WaitForChild("Constants"))
 local Net = require(Shared:WaitForChild("Net"))
+local Houses = require(Shared:WaitForChild("Registries"):WaitForChild("Houses"))
 
 local CompanyStateService = require(script.CompanyStateService)
 local JobValidatorService = require(script.JobValidatorService)
@@ -12,6 +13,8 @@ local TownService = require(script.TownService)
 local VehicleService = require(script.VehicleService)
 local TicketService = require(script.TicketService)
 local FriendNpcService = require(script.FriendNpcService)
+local AmbientWorldService = require(script.AmbientWorldService)
+local DialogueService = require(script.DialogueService)
 
 -- Simple per-node lock to prevent duplicate item consumption in co-op
 local activeLocks: { [string]: number } = {}
@@ -24,11 +27,31 @@ local function withLock(key: string, fn: () -> ())
 	fn()
 end
 
--- Build close-up zoom workstation payload & validate prerequisites BEFORE zooming the player's camera!
-local function tryStartWorkZoom(player: Player, action: string)
-	if not TicketService.getActivePreset() then
+-- Build close-up zoom workstation payload & validate prerequisites across all 3 playable houses!
+local function tryStartWorkZoom(player: Player, action: string, houseIdArg: string?)
+	local activePreset = TicketService.getActivePreset()
+	if not activePreset then
+		CompanyStateService.notify(player, "warn", "Accept a dispatch ticket at the ByteLink office first!")
 		return
 	end
+
+	local targetHouseId = activePreset.HouseId
+	if houseIdArg and houseIdArg ~= targetHouseId then
+		CompanyStateService.notify(player, "warn", "Wrong house! Your active ticket is at " .. activePreset.Address .. ".")
+		return
+	end
+
+	if not CompanyStateService.isGateUnlocked() then
+		CompanyStateService.notify(player, "warn", 'Gate is closed! Shout "Ayo!" [E] at ' .. activePreset.Address .. " gate first.")
+		return
+	end
+
+	local hDef = Houses.Defs[targetHouseId]
+	local dx = hDef.Cx - 32
+	local function sx(x: number, y: number, z: number): Vector3
+		return Vector3.new(x + dx, y, z)
+	end
+
 	local state = JobValidatorService.getState()
 
 	if action == "INTERACT_ONT" then
@@ -41,14 +64,14 @@ local function tryStartWorkZoom(player: Player, action: string)
 		end
 		Net.getEvent("StartWorkZoom"):FireClient(player, {
 			ActionId = action,
-			DeviceLabel = "ONT Wall Mount",
+			DeviceLabel = "ONT Wall Mount • " .. hDef.Address,
 			TaskTitle = "Align and mount the Fiber Optical Network Terminal on the utility backboard.",
 			Condition = "MOUNT",
 			PlugKind = "ONT",
 			PlugColor = Color3.fromRGB(238, 242, 246),
-			CamPos = Vector3.new(21.1, 5.35, 29.4),
-			LookAt = Vector3.new(18.43, 5.15, 29.4),
-			PortPos = Vector3.new(18.43, 5.2, 29.4),
+			CamPos = sx(21.1, 5.35, 29.4),
+			LookAt = sx(18.43, 5.15, 29.4),
+			PortPos = sx(18.43, 5.2, 29.4),
 			CorrectPortId = "MOUNT_ONT",
 			Ports = {
 				{ Id = "MOUNT_ONT", Label = "MOUNT & SCREW ONT", Color = Color3.fromRGB(64, 198, 128) },
@@ -64,14 +87,14 @@ local function tryStartWorkZoom(player: Player, action: string)
 		end
 		Net.getEvent("StartWorkZoom"):FireClient(player, {
 			ActionId = action,
-			DeviceLabel = "Router Shelf",
+			DeviceLabel = "Router Shelf • " .. hDef.Address,
 			TaskTitle = "Position the dual-band AC1200 WiFi Router onto the metal wall shelf.",
 			Condition = "MOUNT",
 			PlugKind = "ROUTER",
 			PlugColor = Color3.fromRGB(48, 54, 66),
-			CamPos = Vector3.new(22.2, 5.65, 34.2),
-			LookAt = Vector3.new(19.14, 5.05, 34.2),
-			PortPos = Vector3.new(19.14, 4.86, 34.2),
+			CamPos = sx(22.2, 5.65, 34.2),
+			LookAt = sx(19.14, 5.05, 34.2),
+			PortPos = sx(19.14, 4.86, 34.2),
 			CorrectPortId = "MOUNT_ROUTER",
 			Ports = {
 				{ Id = "MOUNT_ROUTER", Label = "PLACE WI-FI ROUTER", Color = Color3.fromRGB(68, 162, 245) },
@@ -81,24 +104,28 @@ local function tryStartWorkZoom(player: Player, action: string)
 		if state.Fiber == "OK" then
 			return
 		end
-		if not CompanyStateService.isLadderPlaced() or not CompanyStateService.isNapOpen() then
-			CompanyStateService.notify(player, "warn", "Climb the ladder and open Poste NAP-01 first!")
+		if
+			not CompanyStateService.isLadderPlaced()
+			or CompanyStateService.getPlacedHouseId() ~= targetHouseId
+			or not CompanyStateService.isNapOpen()
+		then
+			CompanyStateService.notify(player, "warn", "Climb the ladder and open Poste " .. hDef.NapLabel .. " first!")
 			return
 		end
 		if (state.Fiber == "MISSING" or state.Fiber == "CUT") and not CompanyStateService.hasCarry(player, "cable_fiber_drop") then
-			CompanyStateService.notify(player, "warn", "Need 1x Fiber Drop Cable to patch at Poste NAP-01!")
+			CompanyStateService.notify(player, "warn", "Need 1x Fiber Drop Cable to patch at Poste " .. hDef.NapLabel .. "!")
 			return
 		end
 		Net.getEvent("StartWorkZoom"):FireClient(player, {
 			ActionId = action,
-			DeviceLabel = "Poste NAP-01 Splitter",
+			DeviceLabel = "Poste " .. hDef.NapLabel .. " Splitter",
 			TaskTitle = "Patch the yellow drop fiber into the green SC/APC optical splitter port.",
 			Condition = state.Fiber,
 			PlugKind = "FIBER",
 			PlugColor = Constants.CABLE_COLORS.FIBER,
-			CamPos = Vector3.new(17.2, 11.85, 14.55),
-			LookAt = Vector3.new(17.2, 11.65, 12.15),
-			PortPos = Vector3.new(17.2, 11.35, 12.22),
+			CamPos = Vector3.new(hDef.PostX, 11.85, 14.55),
+			LookAt = Vector3.new(hDef.PostX, 11.65, 12.15),
+			PortPos = Vector3.new(hDef.PostX, 11.35, 12.22),
 			CorrectPortId = "SC_APC",
 			Ports = {
 				{ Id = "SC_APC", Label = "SC/APC FIBER", Color = Color3.fromRGB(52, 206, 108) },
@@ -121,9 +148,9 @@ local function tryStartWorkZoom(player: Player, action: string)
 			Condition = state.Power,
 			PlugKind = "POWER",
 			PlugColor = Constants.CABLE_COLORS.POWER,
-			CamPos = Vector3.new(20.6, 2.55, 34.6),
-			LookAt = Vector3.new(18.35, 2.35, 34.4),
-			PortPos = Vector3.new(18.42, 2.35, 34.4),
+			CamPos = sx(20.6, 2.55, 34.6),
+			LookAt = sx(18.35, 2.35, 34.4),
+			PortPos = sx(18.42, 2.35, 34.4),
 			CorrectPortId = "AC_220V",
 			Ports = {
 				{ Id = "AC_220V", Label = "AC 220V OUTLET", Color = Color3.fromRGB(238, 174, 48) },
@@ -145,9 +172,9 @@ local function tryStartWorkZoom(player: Player, action: string)
 			Condition = state.Wan,
 			PlugKind = "RJ45",
 			PlugColor = Constants.CABLE_COLORS.WAN,
-			CamPos = Vector3.new(22.1, 4.75, 32.0),
-			LookAt = Vector3.new(18.70, 4.55, 32.0),
-			PortPos = Vector3.new(18.70, 4.75, 33.4),
+			CamPos = sx(22.1, 4.75, 32.0),
+			LookAt = sx(18.70, 4.55, 32.0),
+			PortPos = sx(18.70, 4.75, 33.4),
 			CorrectPortId = "WAN_BLUE",
 			Ports = {
 				{ Id = "WAN_BLUE", Label = "WAN (BLUE)", Color = Color3.fromRGB(48, 136, 245) },
@@ -170,9 +197,9 @@ local function tryStartWorkZoom(player: Player, action: string)
 			Condition = state.LanPC,
 			PlugKind = "RJ45",
 			PlugColor = Constants.CABLE_COLORS.LAN_PC,
-			CamPos = Vector3.new(42.6, 5.0, 37.2),
-			LookAt = Vector3.new(43.2, 4.65, 40.6),
-			PortPos = Vector3.new(44.2, 4.2, 40.5),
+			CamPos = sx(42.6, 5.0, 37.2),
+			LookAt = sx(43.2, 4.65, 40.6),
+			PortPos = sx(44.2, 4.2, 40.5),
 			CorrectPortId = "PC_RJ45",
 			Ports = {
 				{ Id = "PC_RJ45", Label = "RJ45 LAN1", Color = Color3.fromRGB(245, 136, 48) },
@@ -195,9 +222,9 @@ local function tryStartWorkZoom(player: Player, action: string)
 			Condition = state.LanTV,
 			PlugKind = "RJ45",
 			PlugColor = Constants.CABLE_COLORS.LAN_TV,
-			CamPos = Vector3.new(41.8, 5.2, 26.8),
-			LookAt = Vector3.new(45.7, 5.0, 26.8),
-			PortPos = Vector3.new(45.5, 4.6, 26.8),
+			CamPos = sx(41.8, 5.2, 26.8),
+			LookAt = sx(45.7, 5.0, 26.8),
+			PortPos = sx(45.5, 4.6, 26.8),
 			CorrectPortId = "TV_RJ45",
 			Ports = {
 				{ Id = "TV_RJ45", Label = "LAN2 (RJ45)", Color = Color3.fromRGB(58, 202, 124) },
@@ -210,9 +237,14 @@ end
 
 -- Authoritatively commit the wiring/mounting step once the player finishes the zoomed close-up!
 local function completeWorkAction(player: Player, action: string): (boolean, string)
-	if not TicketService.getActivePreset() then
+	local activePreset = TicketService.getActivePreset()
+	if not activePreset then
 		return false, "No active ticket."
 	end
+	if not CompanyStateService.isGateUnlocked() then
+		return false, 'Shout "Ayo!" at the client gate first!'
+	end
+	local hDef = Houses.Defs[activePreset.HouseId]
 	local state = JobValidatorService.getState()
 
 	if action == "INTERACT_ONT" then
@@ -241,8 +273,12 @@ local function completeWorkAction(player: Player, action: string): (boolean, str
 		if state.Fiber == "OK" then
 			return false, "Fiber already connected."
 		end
-		if not CompanyStateService.isLadderPlaced() or not CompanyStateService.isNapOpen() then
-			return false, "NAP-01 must be open!"
+		if
+			not CompanyStateService.isLadderPlaced()
+			or CompanyStateService.getPlacedHouseId() ~= activePreset.HouseId
+			or not CompanyStateService.isNapOpen()
+		then
+			return false, hDef.NapLabel .. " must be open!"
 		end
 		if state.Fiber == "MISSING" or state.Fiber == "CUT" then
 			if not CompanyStateService.consumeCarry(player, "cable_fiber_drop") then
@@ -252,7 +288,7 @@ local function completeWorkAction(player: Player, action: string): (boolean, str
 		state.Fiber = "OK"
 		TicketService.syncVisuals()
 		CompanyStateService.broadcast()
-		return true, "Fiber optical signal active!"
+		return true, "Fiber optical signal active from Poste " .. hDef.NapLabel .. "!"
 	elseif action == "INTERACT_POWER" then
 		if not state.RouterInstalled or state.Power == "OK" then
 			return false, "Already powered."
@@ -310,9 +346,11 @@ local function completeWorkAction(player: Player, action: string): (boolean, str
 end
 
 local function handleWorldAction(player: Player, action: string, arg: any?)
-	withLock(action .. ":" .. tostring(arg or ""), function()
-		local state = JobValidatorService.getState()
+	local lockKey = if action == "TALK_NPC"
+		then ("TALK_NPC:" .. tostring(player.UserId))
+		else (action .. ":" .. tostring(arg or ""))
 
+	withLock(lockKey, function()
 		if action == "TAKE_BRANCH" then
 			local ok, msg = CompanyStateService.takeFromBranch(player, arg :: string)
 			CompanyStateService.notify(player, if ok then "success" else "warn", msg)
@@ -340,7 +378,9 @@ local function handleWorldAction(player: Player, action: string, arg: any?)
 			end
 		elseif action == "TOGGLE_VAN_LADDER" then
 			if CompanyStateService.isLadderPlaced() then
-				CompanyStateService.notify(player, "warn", "The ladder is currently placed at Poste NAP-01. Pick it up there first!")
+				local placedId = CompanyStateService.getPlacedHouseId()
+				local napLabel = if placedId and Houses.Defs[placedId :: any] then Houses.Defs[placedId :: any].NapLabel else "the utility post"
+				CompanyStateService.notify(player, "warn", "The ladder is currently placed at Poste " .. napLabel .. ". Pick it up there first!")
 				return
 			end
 			if CompanyStateService.hasLadder(player) then
@@ -352,44 +392,91 @@ local function handleWorldAction(player: Player, action: string, arg: any?)
 			else
 				CompanyStateService.setPlayerLadder(player, true)
 				VehicleService.setRoofLadderAvailable(false)
-				CompanyStateService.notify(player, "success", "Took Extension Ladder! Place it on the yellow pad under Poste NAP-01.")
+				local active = TicketService.getActivePreset()
+				local napHint = if active then Houses.Defs[active.HouseId].NapLabel else "the client's NAP post"
+				CompanyStateService.notify(player, "success", "Took Extension Ladder! Place it on the yellow pad under Poste " .. napHint .. ".")
 			end
 		elseif action == "TOGGLE_LADDER_PLACE" then
+			local houseId = tostring(arg or "house_1")
+			local hDef = Houses.Defs[houseId :: any] or Houses.Defs.house_1
+
+			-- Always allow picking up an already-placed ladder (even after finishing a job!)
 			if CompanyStateService.isLadderPlaced() then
+				if CompanyStateService.getPlacedHouseId() ~= houseId then
+					local otherId = CompanyStateService.getPlacedHouseId()
+					local otherNap = if otherId and Houses.Defs[otherId :: any] then Houses.Defs[otherId :: any].NapLabel else "another pole"
+					CompanyStateService.notify(player, "warn", "Your ladder is currently placed at Poste " .. otherNap .. "!")
+					return
+				end
 				if CompanyStateService.hasLadder(player) then
 					return
 				end
-				CompanyStateService.setLadderPlaced(false)
+				CompanyStateService.setLadderPlaced(false, nil)
 				CompanyStateService.setPlayerLadder(player, true)
 				CompanyStateService.setNapOpen(false)
-				TownService.setPlacedLadder(false, handleWorldAction)
+				TownService.setPlacedLadder(nil, false)
 				TicketService.syncVisuals()
 				CompanyStateService.notify(player, "info", "Picked up ladder! Stow it back on the van roof rack [G].")
-			else
-				if not CompanyStateService.hasLadder(player) then
-					CompanyStateService.notify(player, "warn", "Need the yellow Extension Ladder! Press [G] at the Service Van roof rack.")
-					return
-				end
-				CompanyStateService.setPlayerLadder(player, false)
-				CompanyStateService.setLadderPlaced(true)
-				TownService.setPlacedLadder(true, handleWorldAction)
-				TicketService.syncVisuals()
-				CompanyStateService.notify(player, "success", "Ladder placed! Climb straight up to open Poste NAP-01 [E].")
+				return
 			end
+
+			if not CompanyStateService.hasLadder(player) then
+				CompanyStateService.notify(player, "warn", "Need the yellow Extension Ladder! Press [G] at the Service Van roof rack.")
+				return
+			end
+			local active = TicketService.getActivePreset()
+			if not active or active.HouseId ~= houseId then
+				local targetMsg = if active then ("Your active job is at " .. active.Address .. "!") else "Accept a dispatch ticket at the office first!"
+				CompanyStateService.notify(player, "warn", targetMsg)
+				return
+			end
+			if not CompanyStateService.isGateUnlocked() then
+				CompanyStateService.notify(player, "warn", 'Shout "Ayo!" [E] at ' .. active.Address .. " gate first to make sure the client is home!")
+				return
+			end
+
+			CompanyStateService.setPlayerLadder(player, false)
+			CompanyStateService.setLadderPlaced(true, houseId)
+			TownService.setPlacedLadder(houseId, true)
+			TicketService.syncVisuals()
+			CompanyStateService.notify(player, "success", "Ladder placed! Climb straight up to open Poste " .. hDef.NapLabel .. " [E].")
 		elseif action == "TOGGLE_NAP" then
-			if not CompanyStateService.isLadderPlaced() then
-				CompanyStateService.notify(player, "warn", "Place the extension ladder from the van roof to reach NAP-01!")
+			local houseId = tostring(arg or "house_1")
+			local hDef = Houses.Defs[houseId :: any] or Houses.Defs.house_1
+			local active = TicketService.getActivePreset()
+			if not active or active.HouseId ~= houseId or not CompanyStateService.isGateUnlocked() then
+				CompanyStateService.notify(player, "warn", 'Shout "Ayo!" at the active client gate first!')
+				return
+			end
+			if not CompanyStateService.isLadderPlaced() or CompanyStateService.getPlacedHouseId() ~= houseId then
+				CompanyStateService.notify(player, "warn", "Place the extension ladder from the van roof to reach " .. hDef.NapLabel .. "!")
 				return
 			end
 			local newOpen = not CompanyStateService.isNapOpen()
 			CompanyStateService.setNapOpen(newOpen)
 			TicketService.syncVisuals()
-			CompanyStateService.notify(player, "info", if newOpen then "Opened NAP-01 splitter box. Press [R] to patch fiber!" else "Closed NAP-01 weatherproof cover.")
+			CompanyStateService.notify(
+				player,
+				"info",
+				if newOpen
+					then ("Opened " .. hDef.NapLabel .. " splitter box. Press [R] to patch fiber!")
+					else ("Closed " .. hDef.NapLabel .. " weatherproof cover.")
+			)
+		elseif action == "SHOUT_AYO" then
+			TicketService.handleShoutAyo(player, tostring(arg or ""))
+		elseif action == "SHOUT_AYO_NEIGHBOR" then
+			local replies = {
+				'Neighbor: "Ayo! Okay naman WiFi namin boss, sa kabilang lote po ata yung nag-ticket!"',
+				'Neighbor: "Tao po? Wala po kaming tinawag na repair ngayon, check niyo address sa Dispatch!"',
+				'Neighbor: "Sandali may niluluto ako! Hindi po dito yung sira ang internet!"',
+			}
+			CompanyStateService.notify(player, "info", 'You shouted "AYO! Tao po!" — ' .. replies[math.random(1, #replies)])
+		elseif action == "TALK_NPC" then
+			if type(arg) == "table" then
+				DialogueService.openFor(player, arg)
+			end
 		elseif action == "OPEN_TICKET" then
 			Net.getEvent("ShowTicketModal"):FireClient(player)
-		elseif action == "INSPECT_STREET" then
-			local status = if state.StreetBoxOk then "Street Fiber Junction OK (Optical Signal Active)." else "Street Junction FAULT detected!"
-			CompanyStateService.notify(player, "info", status)
 		elseif
 			action == "INTERACT_ONT"
 			or action == "INTERACT_ROUTER"
@@ -399,8 +486,7 @@ local function handleWorldAction(player: Player, action: string, arg: any?)
 			or action == "INTERACT_LAN_PC"
 			or action == "INTERACT_LAN_TV"
 		then
-			-- Launch the detailed close-up zoom & interactive connector plugging experience!
-			tryStartWorkZoom(player, action)
+			tryStartWorkZoom(player, action, if type(arg) == "string" then arg else nil)
 		elseif action == "TEST_JOB" then
 			TicketService.runTestPreview(player)
 		elseif action == "SUBMIT_JOB" then
@@ -412,11 +498,13 @@ end
 -- Bootstrap sequence
 CompanyStateService.init()
 CompanyStateService.setExtraSnapshotProvider(TicketService.getSnapshotTuple)
+DialogueService.init()
 
 TownService.build(handleWorldAction)
 local world = TownService.getWorldFolder()
 if world then
 	VehicleService.spawnBasicVan(world, handleWorldAction)
+	AmbientWorldService.start(world, handleWorldAction)
 end
 
 -- Client remote requests
@@ -471,6 +559,7 @@ end)
 
 FriendNpcService.onLoaded(function()
 	TownService.spawnAmbientFriendNpcs()
+	AmbientWorldService.refreshPedestrians()
 	TicketService.refreshPendingWithFriend()
 end)
 
@@ -481,4 +570,4 @@ end
 
 TownService.spawnAmbientFriendNpcs()
 TicketService.queueNextTicket()
-print("[WiFi Service Simulator] Server v" .. Constants.VERSION .. " (Zoom-In Detailed Wiring) initialized.")
+print("[WiFi Service Simulator] Server v" .. Constants.VERSION .. " (Expanded Barangay, Ayo Gates & Live NPCs) initialized.")

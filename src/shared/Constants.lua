@@ -1,7 +1,7 @@
 --!strict
 local Constants = {}
 
-Constants.VERSION = "0.1.9"
+Constants.VERSION = "0.2.0"
 Constants.GAME_NAME = "WiFi Service Simulator"
 
 Constants.STARTING_CASH = 300
@@ -34,6 +34,10 @@ Constants.CABLE_COLORS = {
 }
 
 Constants.INTERACT_DISTANCE = 10
+Constants.MERIENDA_COST = 5
+Constants.BASE_WALK_SPEED = 16
+Constants.BOOST_WALK_SPEED = 22
+Constants.BOOST_DURATION = 90
 
 -- Optional: paste specific Roblox friend UserIds here if testing in Local Server (where Player1 has UserId -1).
 -- In normal Studio Play (F5) and live Roblox games, your real Roblox friends are fetched automatically!

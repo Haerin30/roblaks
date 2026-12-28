@@ -20,7 +20,10 @@ local vanCargo: { [string]: number } = {}
 local playerCarry: { [number]: { [string]: number } } = {}
 local playerHasLadder: { [number]: boolean } = {}
 local ladderPlaced = false
+local placedHouseId: string? = nil
 local napOpen = false
+local gateUnlocked = false
+local speedBoostUntil: { [number]: number } = {}
 
 local extraSnapshotProvider: (() -> (any, any, any))? = nil
 
@@ -369,8 +372,13 @@ function CompanyStateService.isLadderPlaced(): boolean
 	return ladderPlaced
 end
 
-function CompanyStateService.setLadderPlaced(val: boolean)
+function CompanyStateService.getPlacedHouseId(): string?
+	return placedHouseId
+end
+
+function CompanyStateService.setLadderPlaced(val: boolean, houseId: string?)
 	ladderPlaced = val
+	placedHouseId = if val then houseId else nil
 	CompanyStateService.broadcast()
 end
 
@@ -381,6 +389,40 @@ end
 function CompanyStateService.setNapOpen(val: boolean)
 	napOpen = val
 	CompanyStateService.broadcast()
+end
+
+function CompanyStateService.isGateUnlocked(): boolean
+	return gateUnlocked
+end
+
+function CompanyStateService.setGateUnlocked(val: boolean)
+	gateUnlocked = val
+	CompanyStateService.broadcast()
+end
+
+function CompanyStateService.buyMeriendaBoost(player: Player, itemName: string, cost: number): (boolean, string)
+	if cash < cost then
+		return false, "Need $" .. tostring(cost) .. " for " .. itemName .. "!"
+	end
+	cash -= cost
+	local expires = os.clock() + Constants.BOOST_DURATION
+	speedBoostUntil[player.UserId] = expires
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.WalkSpeed = Constants.BOOST_WALK_SPEED
+	end
+	task.delay(Constants.BOOST_DURATION, function()
+		if speedBoostUntil[player.UserId] == expires then
+			local c = player.Character
+			local h = c and c:FindFirstChildOfClass("Humanoid")
+			if h and h.WalkSpeed > 0 then
+				h.WalkSpeed = Constants.BASE_WALK_SPEED
+			end
+		end
+	end)
+	CompanyStateService.broadcast()
+	return true, "Refreshing " .. itemName .. "! (+WalkSpeed boost for " .. Constants.BOOST_DURATION .. "s)"
 end
 
 function CompanyStateService.buildSnapshotFor(player: Player): Types.CompanySnapshot
@@ -407,7 +449,9 @@ function CompanyStateService.buildSnapshotFor(player: Player): Types.CompanySnap
 		LedState = led,
 		HasLadder = playerHasLadder[player.UserId] == true,
 		LadderPlaced = ladderPlaced,
+		PlacedHouseId = placedHouseId,
 		NapOpen = napOpen,
+		GateUnlocked = gateUnlocked,
 	}
 end
 

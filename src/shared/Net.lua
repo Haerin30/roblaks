@@ -15,6 +15,8 @@ local EVENT_NAMES = {
 	"StartWorkZoom",
 	"CompleteWorkZoom",
 	"WorkZoomResult",
+	"OpenDialogue",
+	"DialogueAction",
 }
 
 local function getFolder(): Folder

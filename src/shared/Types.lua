@@ -19,10 +19,25 @@ export type ItemDef = {
 	Description: string,
 }
 
+export type HouseId = "house_1" | "house_2" | "house_3"
+
+export type HouseDef = {
+	Id: HouseId,
+	Address: string,
+	NapLabel: string,
+	Cx: number,
+	Cz: number,
+	PostX: number,
+	WallColor: Color3,
+	RoofColor: Color3,
+	SofaColor: Color3,
+}
+
 export type TicketSource = "PHONE" | "WALK_IN"
 
 export type FaultPreset = {
 	Id: string,
+	HouseId: HouseId,
 	Source: TicketSource,
 	ClientName: string,
 	Address: string,
@@ -83,6 +98,7 @@ export type JobReport = {
 
 export type ActiveTicketSnapshot = {
 	Id: string,
+	HouseId: HouseId,
 	Source: TicketSource,
 	ClientName: string,
 	Address: string,
@@ -113,7 +129,30 @@ export type CompanySnapshot = {
 	LedState: LedSnapshot?,
 	HasLadder: boolean,
 	LadderPlaced: boolean,
+	PlacedHouseId: string?,
 	NapOpen: boolean,
+	GateUnlocked: boolean,
+}
+
+export type DialogueChoice = {
+	Id: string,
+	Text: string,
+	NextNode: string?,
+	ServerAction: string?,
+	CloseAfter: boolean?,
+}
+
+export type DialogueNode = {
+	Text: string,
+	Choices: { DialogueChoice },
+}
+
+export type DialoguePayload = {
+	NpcId: string,
+	SpeakerName: string,
+	RoleTag: string,
+	StartNode: string,
+	Nodes: { [string]: DialogueNode },
 }
 
 return {}
