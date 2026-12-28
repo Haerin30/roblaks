@@ -12,6 +12,9 @@ local EVENT_NAMES = {
 	"JobReport",
 	"ShowTicketModal",
 	"RequestAction",
+	"StartWorkZoom",
+	"CompleteWorkZoom",
+	"WorkZoomResult",
 }
 
 local function getFolder(): Folder

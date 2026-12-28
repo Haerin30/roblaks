@@ -19,6 +19,7 @@ local Constants = require(Shared:WaitForChild("Constants"))
 local Types = require(Shared:WaitForChild("Types"))
 local Net = require(Shared:WaitForChild("Net"))
 local Items = require(Shared:WaitForChild("Registries"):WaitForChild("Items"))
+local WorkZoomController = require(script.WorkZoomController)
 
 local snapshot: Types.CompanySnapshot? = nil
 local currentSeat: VehicleSeat? = nil
@@ -930,7 +931,7 @@ end)
 
 -- ===== KEYBINDS ([Tab] Cursor Unlock, [J] Ticket, [F] Exit Van, [Esc] Close) =====
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if gameProcessed then
+	if gameProcessed or WorkZoomController.isActive() then
 		return
 	end
 	local kc = input.KeyCode
@@ -970,5 +971,20 @@ Net.getEvent("JobReport").OnClientEvent:Connect(function(report: Types.JobReport
 	openReportModal(report)
 end)
 
+-- Initialize detailed close-up zoom workstation controller!
+WorkZoomController.init(gui, function(zoomActive: boolean)
+	if zoomActive then
+		closeAllModals()
+	end
+	topBar.Visible = not zoomActive
+	activeBanner.Visible = not zoomActive
+	leftBtn.Visible = not zoomActive
+	rightStack.Visible = not zoomActive
+	crosshair.Visible = (not zoomActive) and settings.Crosshair and not cursorUnlocked
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, not zoomActive)
+	end)
+end)
+
 Net.getEvent("ClientReady"):FireServer()
-print("[WiFi Service Simulator] Client v" .. Constants.VERSION .. " (Stylized HUD) ready.")
+print("[WiFi Service Simulator] Client v" .. Constants.VERSION .. " (Zoom-In Wiring + Stylized HUD) ready.")
