@@ -1,4 +1,7 @@
 --!strict
+-- WiFi Service Simulator — Tactical Translucent Glass HUD & Operations Overlay (v0.2.1)
+
+local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -25,6 +28,7 @@ local DialogueController = require(script.DialogueController)
 local snapshot: Types.CompanySnapshot? = nil
 local currentSeat: VehicleSeat? = nil
 local cursorUnlocked = false
+local activeTabId = "Dispatch"
 
 local settings = {
 	Music = true,
@@ -33,20 +37,45 @@ local settings = {
 	Crosshair = true,
 }
 
--- ===== SIMPLE TRANSPARENT GLASS THEME =====
-local FONT_TITLE = Enum.Font.GothamBold
-local FONT_MED = Enum.Font.GothamSemibold
+-- ===== TACTICAL SMOKED-GLASS DESIGN TOKENS =====
+local FONT_HDR = Enum.Font.Jura
 local FONT_BODY = Enum.Font.GothamMedium
+local FONT_BOLD = Enum.Font.GothamSemibold
+local FONT_MONO = Enum.Font.Code
 
-local COL_GLASS = Color3.fromRGB(16, 19, 26)
-local COL_GLASS_ROW = Color3.fromRGB(26, 30, 42)
-local COL_BORDER = Color3.fromRGB(255, 255, 255)
-local COL_TEXT = Color3.fromRGB(242, 245, 250)
-local COL_MUTED = Color3.fromRGB(178, 188, 204)
-local COL_TOGGLE_OFF = Color3.fromRGB(235, 104, 118)
-local COL_TOGGLE_ON = Color3.fromRGB(82, 224, 158)
+local COL_SMOKE = Color3.fromRGB(14, 18, 24)
+local COL_GLASS = Color3.fromRGB(18, 24, 32)
+local COL_GLASS_TOP = Color3.fromRGB(34, 46, 56)
+local COL_ROW = Color3.fromRGB(24, 30, 38)
+local COL_BORDER = Color3.fromRGB(224, 232, 240)
+local COL_AMBER = Color3.fromRGB(228, 152, 38)
+local COL_AMBER_BG = Color3.fromRGB(98, 66, 20)
+local COL_TEXT = Color3.fromRGB(238, 242, 246)
+local COL_MUTED = Color3.fromRGB(148, 160, 174)
+local COL_OK = Color3.fromRGB(112, 220, 158)
+local COL_ERR = Color3.fromRGB(228, 96, 104)
 
--- ===== HELPERS =====
+-- Camera backdrop BlurEffect for frosted glass overlays
+local uiBlur = Lighting:FindFirstChild("WifiSimUIBlur") :: BlurEffect?
+if not uiBlur then
+	local b = Instance.new("BlurEffect")
+	b.Name = "WifiSimUIBlur"
+	b.Size = 0
+	b.Enabled = true
+	b.Parent = Lighting
+	uiBlur = b
+end
+
+local function setBlurEnabled(on: boolean, strength: number?)
+	if not uiBlur then
+		return
+	end
+	TweenService:Create(uiBlur, TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = if on then (strength or 18) else 0,
+	}):Play()
+end
+
+-- ===== UI PRIMITIVES =====
 local function formatNumber(n: number): string
 	local s = tostring(math.floor(n))
 	local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
@@ -56,23 +85,28 @@ local function formatNumber(n: number): string
 	return out
 end
 
-local function addCorner(inst: GuiObject, radius: number)
-	local c = Instance.new("UICorner")
-	c.CornerRadius = UDim.new(0, radius)
-	c.Parent = inst
-end
-
-local function addStroke(inst: GuiObject, color: Color3, thickness: number, transparency: number): UIStroke
+local function addHairline(inst: GuiObject, color: Color3?, transparency: number?, thickness: number?): UIStroke
 	local s = Instance.new("UIStroke")
-	s.Color = color
-	s.Thickness = thickness
-	s.Transparency = transparency
+	s.Color = color or COL_BORDER
+	s.Thickness = thickness or 1
+	s.Transparency = transparency or 0.68
 	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	s.Parent = inst
 	return s
 end
 
-local function makeText(
+local function addGlassGradient(inst: GuiObject)
+	local g = Instance.new("UIGradient")
+	g.Rotation = 90
+	g.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, COL_GLASS_TOP),
+		ColorSequenceKeypoint.new(0.45, COL_GLASS),
+		ColorSequenceKeypoint.new(1, COL_SMOKE),
+	})
+	g.Parent = inst
+end
+
+local function makeLabel(
 	parent: Instance,
 	size: UDim2,
 	pos: UDim2,
@@ -89,204 +123,182 @@ local function makeText(
 	lbl.Text = text
 	lbl.TextSize = textSize
 	lbl.TextColor3 = color or COL_TEXT
-	lbl.Font = font or FONT_MED
+	lbl.Font = font or FONT_HDR
 	lbl.TextXAlignment = xAlign or Enum.TextXAlignment.Left
 	lbl.TextYAlignment = Enum.TextYAlignment.Center
 	lbl.Parent = parent
 	return lbl
 end
 
--- Simple translucent top stat pill (same layout & position!)
-local function makeTopPill(
-	parent: Instance,
-	xPos: number,
-	accentColor: Color3,
-	iconGlyph: string,
-	initialText: string,
-	onPlusClick: () -> ()
-): TextLabel
-	local pill = Instance.new("Frame")
-	pill.Size = UDim2.fromOffset(176, 42)
-	pill.Position = UDim2.fromOffset(xPos, 0)
-	pill.BackgroundColor3 = COL_GLASS
-	pill.BackgroundTransparency = 0.42
-	pill.Parent = parent
-	addCorner(pill, 21)
-	addStroke(pill, COL_BORDER, 1.2, 0.76)
-
-	-- Clean tinted circular icon badge on left
-	local badge = Instance.new("Frame")
-	badge.Size = UDim2.fromOffset(28, 28)
-	badge.Position = UDim2.fromOffset(7, 7)
-	badge.BackgroundColor3 = accentColor
-	badge.BackgroundTransparency = 0.22
-	badge.Parent = pill
-	addCorner(badge, 14)
-	makeText(badge, UDim2.fromScale(1, 1), UDim2.new(), iconGlyph, 14, Color3.new(1, 1, 1), FONT_TITLE, Enum.TextXAlignment.Center)
-
-	-- Center clean value readout
-	local valLbl = makeText(pill, UDim2.new(1, -72, 1, 0), UDim2.fromOffset(40, 0), initialText, 15, COL_TEXT, FONT_TITLE, Enum.TextXAlignment.Center)
-
-	-- Subtle translucent "+" button on right
-	local plusBtn = Instance.new("TextButton")
-	plusBtn.Size = UDim2.fromOffset(26, 26)
-	plusBtn.AnchorPoint = Vector2.new(1, 0.5)
-	plusBtn.Position = UDim2.new(1, -8, 0.5, 0)
-	plusBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	plusBtn.BackgroundTransparency = 0.86
-	plusBtn.Text = "+"
-	plusBtn.TextSize = 18
-	plusBtn.Font = FONT_TITLE
-	plusBtn.TextColor3 = COL_TEXT
-	plusBtn.AutoButtonColor = false
-	plusBtn.Parent = pill
-	addCorner(plusBtn, 13)
-	addStroke(plusBtn, COL_BORDER, 1.0, 0.72)
-
-	plusBtn.MouseEnter:Connect(function()
-		TweenService:Create(plusBtn, TweenInfo.new(0.12), { BackgroundTransparency = 0.68 }):Play()
-	end)
-	plusBtn.MouseLeave:Connect(function()
-		TweenService:Create(plusBtn, TweenInfo.new(0.12), { BackgroundTransparency = 0.86 }):Play()
-	end)
-	plusBtn.MouseButton1Click:Connect(onPlusClick)
-
-	return valLbl
+local function makeDivider(parent: Instance, pos: UDim2, size: UDim2, transparency: number?)
+	local line = Instance.new("Frame")
+	line.Size = size
+	line.Position = pos
+	line.BackgroundColor3 = COL_BORDER
+	line.BackgroundTransparency = transparency or 0.80
+	line.BorderSizePixel = 0
+	line.ZIndex = (parent:IsA("GuiObject") and parent.ZIndex or 1) + 1
+	line.Parent = parent
+	return line
 end
 
--- Simple translucent circular icon button (same left & right positions!)
-local function makeCircleIconButton(
+-- Sharp rectangular tactical button (Amber primary or Crisp Outline secondary)
+local function makeTacticalBtn(
 	parent: Instance,
+	size: UDim2,
 	pos: UDim2,
-	accentColor: Color3,
-	glyph: string,
-	subLabel: string,
-	onClick: () -> ()
-): (TextButton, Frame)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.fromOffset(56, 56)
-	btn.Position = pos
-	btn.BackgroundColor3 = COL_GLASS
-	btn.BackgroundTransparency = 0.42
-	btn.Text = ""
-	btn.AutoButtonColor = false
-	btn.Parent = parent
-	addCorner(btn, 28)
-	local ringStroke = addStroke(btn, accentColor, 1.5, 0.42)
+	text: string,
+	style: "AMBER" | "OUTLINE" | "DANGER",
+	onClick: (() -> ())?
+): TextButton
+	local isAmber = style == "AMBER"
+	local isDanger = style == "DANGER"
+	local baseBg = if isAmber then COL_AMBER_BG elseif isDanger then Color3.fromRGB(92, 30, 36) else COL_SMOKE
+	local baseBgT = if isAmber then 0.52 elseif isDanger then 0.56 else 0.72
+	local hoverBgT = if isAmber then 0.28 elseif isDanger then 0.34 else 0.46
+	local strokeCol = if isAmber then COL_AMBER elseif isDanger then COL_ERR else COL_BORDER
+	local strokeT = if isAmber then 0.22 elseif isDanger then 0.28 else 0.58
 
-	makeText(btn, UDim2.fromScale(1, 0.66), UDim2.fromOffset(0, 3), glyph, 19, COL_TEXT, FONT_TITLE, Enum.TextXAlignment.Center)
-	makeText(btn, UDim2.new(1, 0, 0, 14), UDim2.new(0, 0, 1, -16), subLabel, 9, COL_MUTED, FONT_MED, Enum.TextXAlignment.Center)
-
-	-- Subtle status indicator dot
-	local dot = Instance.new("Frame")
-	dot.Size = UDim2.fromOffset(11, 11)
-	dot.Position = UDim2.new(1, -12, 0, 2)
-	dot.BackgroundColor3 = Color3.fromRGB(82, 228, 154)
-	dot.Visible = false
-	dot.ZIndex = 4
-	dot.Parent = btn
-	addCorner(dot, 6)
-	addStroke(dot, COL_GLASS, 1.6, 0)
-
-	btn.MouseEnter:Connect(function()
-		TweenService:Create(btn, TweenInfo.new(0.12), { BackgroundTransparency = 0.24 }):Play()
-		TweenService:Create(ringStroke, TweenInfo.new(0.12), { Transparency = 0.08 }):Play()
-	end)
-	btn.MouseLeave:Connect(function()
-		TweenService:Create(btn, TweenInfo.new(0.12), { BackgroundTransparency = 0.42 }):Play()
-		TweenService:Create(ringStroke, TweenInfo.new(0.12), { Transparency = 0.42 }):Play()
-	end)
-	btn.MouseButton1Click:Connect(onClick)
-
-	return btn, dot
-end
-
--- Simple translucent frosted-glass modal builder
-local function createGlassModal(parent: Instance, titleText: string, w: number, h: number, onClose: () -> ()): (Frame, Frame, TextLabel)
-	local card = Instance.new("Frame")
-	card.Name = titleText .. "Modal"
-	card.Size = UDim2.fromOffset(w, h)
-	card.AnchorPoint = Vector2.new(0.5, 0.5)
-	card.Position = UDim2.fromScale(0.5, 0.5)
-	card.BackgroundColor3 = COL_GLASS
-	card.BackgroundTransparency = 0.20
-	card.Visible = false
-	card.ZIndex = 12
-	card.Parent = parent
-	addCorner(card, 16)
-	addStroke(card, COL_BORDER, 1.2, 0.74)
-
-	-- Clean top header bar + subtle hairline divider
-	local titleLbl = makeText(card, UDim2.new(1, -76, 0, 44), UDim2.fromOffset(20, 6), titleText, 20, COL_TEXT, FONT_TITLE, Enum.TextXAlignment.Left)
-	titleLbl.ZIndex = 14
-
-	local div = Instance.new("Frame")
-	div.Size = UDim2.new(1, -32, 0, 1)
-	div.Position = UDim2.fromOffset(16, 52)
-	div.BackgroundColor3 = COL_BORDER
-	div.BackgroundTransparency = 0.86
-	div.BorderSizePixel = 0
-	div.ZIndex = 14
-	div.Parent = card
-
-	local closeBtn = Instance.new("TextButton")
-	closeBtn.Size = UDim2.fromOffset(32, 32)
-	closeBtn.AnchorPoint = Vector2.new(1, 0)
-	closeBtn.Position = UDim2.new(1, -14, 0, 12)
-	closeBtn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-	closeBtn.BackgroundTransparency = 0.88
-	closeBtn.Text = "×"
-	closeBtn.TextSize = 22
-	closeBtn.Font = FONT_TITLE
-	closeBtn.TextColor3 = COL_TEXT
-	closeBtn.Modal = true
-	closeBtn.AutoButtonColor = false
-	closeBtn.ZIndex = 15
-	closeBtn.Parent = card
-	addCorner(closeBtn, 16)
-	addStroke(closeBtn, COL_BORDER, 1.0, 0.78)
-	closeBtn.MouseEnter:Connect(function()
-		TweenService:Create(closeBtn, TweenInfo.new(0.1), { BackgroundColor3 = COL_TOGGLE_OFF, BackgroundTransparency = 0.25 }):Play()
-	end)
-	closeBtn.MouseLeave:Connect(function()
-		TweenService:Create(closeBtn, TweenInfo.new(0.1), { BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.88 }):Play()
-	end)
-	closeBtn.MouseButton1Click:Connect(onClose)
-
-	-- Body container below divider
-	local body = Instance.new("Frame")
-	body.Size = UDim2.new(1, 0, 1, -56)
-	body.Position = UDim2.fromOffset(0, 56)
-	body.BackgroundTransparency = 1
-	body.ZIndex = 13
-	body.Parent = card
-
-	return card, body, titleLbl
-end
-
-local function makeSimpleActionBtn(parent: Instance, size: UDim2, pos: UDim2, text: string, accentCol: Color3): TextButton
 	local btn = Instance.new("TextButton")
 	btn.Size = size
 	btn.Position = pos
-	btn.BackgroundColor3 = accentCol
-	btn.BackgroundTransparency = 0.22
-	btn.Text = text
-	btn.TextSize = 14
-	btn.Font = FONT_TITLE
-	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.BackgroundColor3 = baseBg
+	btn.BackgroundTransparency = baseBgT
+	btn.BorderSizePixel = 0
+	btn.Text = text:upper()
+	btn.TextSize = 13
+	btn.Font = FONT_HDR
+	btn.TextColor3 = if isAmber then Color3.fromRGB(255, 236, 198) elseif isDanger then Color3.fromRGB(255, 206, 210) else COL_TEXT
 	btn.Modal = true
 	btn.AutoButtonColor = false
-	btn.ZIndex = 15
+	btn.ZIndex = 16
 	btn.Parent = parent
-	addCorner(btn, 10)
-	addStroke(btn, accentCol, 1.2, 0.35)
+	local st = addHairline(btn, strokeCol, strokeT, 1)
+
 	btn.MouseEnter:Connect(function()
-		TweenService:Create(btn, TweenInfo.new(0.1), { BackgroundTransparency = 0.08 }):Play()
+		TweenService:Create(btn, TweenInfo.new(0.12), { BackgroundTransparency = hoverBgT }):Play()
+		TweenService:Create(st, TweenInfo.new(0.12), { Transparency = 0.05 }):Play()
 	end)
 	btn.MouseLeave:Connect(function()
-		TweenService:Create(btn, TweenInfo.new(0.1), { BackgroundTransparency = 0.22 }):Play()
+		TweenService:Create(btn, TweenInfo.new(0.12), { BackgroundTransparency = baseBgT }):Play()
+		TweenService:Create(st, TweenInfo.new(0.12), { Transparency = strokeT }):Play()
 	end)
+	if onClick then
+		btn.MouseButton1Click:Connect(onClick)
+	end
 	return btn
+end
+
+-- Image 1 style Section Header: Breadcrumb + ALL-CAPS Title + dotted track + thin X + hairline rule
+local function makeSectionHeader(parent: Instance, breadcrumbPrefix: string, breadcrumbLeaf: string, titleText: string, onClose: () -> ()): TextLabel
+	local breadRow = Instance.new("Frame")
+	breadRow.Size = UDim2.new(1, 0, 0, 16)
+	breadRow.Position = UDim2.fromOffset(0, 0)
+	breadRow.BackgroundTransparency = 1
+	breadRow.ZIndex = 15
+	breadRow.Parent = parent
+
+	local preLbl = makeLabel(breadRow, UDim2.new(0, 210, 1, 0), UDim2.new(), breadcrumbPrefix:upper(), 11, COL_MUTED, FONT_HDR, Enum.TextXAlignment.Left)
+	preLbl.ZIndex = 15
+	local leafLbl = makeLabel(breadRow, UDim2.new(0, 220, 1, 0), UDim2.fromOffset(math.min(200, #breadcrumbPrefix * 7 + 6), 0), breadcrumbLeaf:upper(), 11, COL_AMBER, FONT_HDR, Enum.TextXAlignment.Left)
+	leafLbl.ZIndex = 15
+
+	local titleLbl = makeLabel(parent, UDim2.new(1, -44, 0, 34), UDim2.fromOffset(0, 16), titleText:upper(), 28, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left)
+	titleLbl.ZIndex = 15
+
+	-- Subtle dotted rule across right side of header
+	local dots = makeLabel(parent, UDim2.new(0, 220, 0, 20), UDim2.new(1, -258, 0, 24), "·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·", 12, COL_MUTED, FONT_BODY, Enum.TextXAlignment.Right)
+	dots.TextTransparency = 0.55
+	dots.ZIndex = 15
+
+	local closeBtn = Instance.new("TextButton")
+	closeBtn.Size = UDim2.fromOffset(30, 30)
+	closeBtn.AnchorPoint = Vector2.new(1, 0)
+	closeBtn.Position = UDim2.new(1, 0, 0, 18)
+	closeBtn.BackgroundTransparency = 1
+	closeBtn.Text = "×"
+	closeBtn.TextSize = 26
+	closeBtn.Font = FONT_BODY
+	closeBtn.TextColor3 = COL_MUTED
+	closeBtn.Modal = true
+	closeBtn.AutoButtonColor = false
+	closeBtn.ZIndex = 16
+	closeBtn.Parent = parent
+	closeBtn.MouseEnter:Connect(function()
+		closeBtn.TextColor3 = COL_TEXT
+	end)
+	closeBtn.MouseLeave:Connect(function()
+		closeBtn.TextColor3 = COL_MUTED
+	end)
+	closeBtn.MouseButton1Click:Connect(onClose)
+
+	makeDivider(parent, UDim2.fromOffset(0, 56), UDim2.new(1, 0, 0, 1), 0.74)
+	return titleLbl
+end
+
+-- Image 1 style Square [X] Amber Checkbox row
+local function addTacticalCheckbox(parent: Instance, pos: UDim2, labelText: string, initialVal: boolean, onToggle: (boolean) -> ())
+	local row = Instance.new("TextButton")
+	row.Size = UDim2.fromOffset(260, 28)
+	row.Position = pos
+	row.BackgroundTransparency = 1
+	row.Text = ""
+	row.Modal = true
+	row.AutoButtonColor = false
+	row.ZIndex = 16
+	row.Parent = parent
+
+	local box = Instance.new("Frame")
+	box.Size = UDim2.fromOffset(18, 18)
+	box.Position = UDim2.fromOffset(0, 5)
+	box.BackgroundColor3 = COL_SMOKE
+	box.BackgroundTransparency = 0.45
+	box.BorderSizePixel = 0
+	box.ZIndex = 17
+	box.Parent = row
+	local boxStroke = addHairline(box, if initialVal then COL_AMBER else COL_BORDER, if initialVal then 0.25 else 0.62, 1)
+
+	local checkLbl = makeLabel(box, UDim2.fromScale(1, 1), UDim2.new(), if initialVal then "X" else "", 12, COL_AMBER, FONT_HDR, Enum.TextXAlignment.Center)
+	checkLbl.ZIndex = 18
+
+	local txt = makeLabel(row, UDim2.new(1, -28, 1, 0), UDim2.fromOffset(28, 0), labelText:upper(), 13, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left)
+	txt.ZIndex = 17
+
+	local val = initialVal
+	row.MouseEnter:Connect(function()
+		txt.TextColor3 = Color3.new(1, 1, 1)
+	end)
+	row.MouseLeave:Connect(function()
+		txt.TextColor3 = COL_TEXT
+	end)
+	row.MouseButton1Click:Connect(function()
+		val = not val
+		checkLbl.Text = if val then "X" else ""
+		boxStroke.Color = if val then COL_AMBER else COL_BORDER
+		boxStroke.Transparency = if val then 0.25 else 0.62
+		onToggle(val)
+	end)
+end
+
+-- Image 1 style Bottom-Left Keybind Badge (`(ESC) Back`)
+local function addKeyHint(parent: Instance, xPos: number, keyText: string, actionLabel: string): number
+	local badgeW = math.max(24, #keyText * 7 + 12)
+	local badge = Instance.new("Frame")
+	badge.Size = UDim2.fromOffset(badgeW, 20)
+	badge.Position = UDim2.fromOffset(xPos, 0)
+	badge.BackgroundColor3 = COL_SMOKE
+	badge.BackgroundTransparency = 0.48
+	badge.BorderSizePixel = 0
+	badge.ZIndex = 16
+	badge.Parent = parent
+	addHairline(badge, COL_AMBER, 0.32, 1)
+	local kLbl = makeLabel(badge, UDim2.fromScale(1, 1), UDim2.new(), keyText, 10, COL_AMBER, FONT_HDR, Enum.TextXAlignment.Center)
+	kLbl.ZIndex = 17
+
+	local lblW = #actionLabel * 7 + 16
+	local aLbl = makeLabel(parent, UDim2.fromOffset(lblW, 20), UDim2.fromOffset(xPos + badgeW + 7, 0), actionLabel, 12, COL_MUTED, FONT_BODY, Enum.TextXAlignment.Left)
+	aLbl.ZIndex = 16
+	return xPos + badgeW + lblW + 14
 end
 
 -- ===== ROOT SCREENGUI =====
@@ -297,20 +309,19 @@ gui.IgnoreGuiInset = true
 gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 gui.Parent = player:WaitForChild("PlayerGui")
 
--- Minimal first-person crosshair dot
+-- Crisp minimal crosshair dot
 local crosshair = Instance.new("Frame")
 crosshair.Name = "Crosshair"
-crosshair.Size = UDim2.fromOffset(5, 5)
+crosshair.Size = UDim2.fromOffset(4, 4)
 crosshair.AnchorPoint = Vector2.new(0.5, 0.5)
 crosshair.Position = UDim2.fromScale(0.5, 0.5)
-crosshair.BackgroundColor3 = Color3.new(1, 1, 1)
-crosshair.BackgroundTransparency = 0.25
+crosshair.BackgroundColor3 = COL_TEXT
+crosshair.BackgroundTransparency = 0.20
 crosshair.BorderSizePixel = 0
 crosshair.Parent = gui
-addCorner(crosshair, 5)
-addStroke(crosshair, Color3.new(0, 0, 0), 1.0, 0.55)
+addHairline(crosshair, Color3.new(0, 0, 0), 0.45, 1)
 
--- Invisible cursor-unlock button toggled by [Tab]
+-- Invisible modal cursor-unlock toggle button
 local cursorUnlockBtn = Instance.new("TextButton")
 cursorUnlockBtn.Size = UDim2.fromOffset(1, 1)
 cursorUnlockBtn.Position = UDim2.fromOffset(-10, -10)
@@ -320,110 +331,239 @@ cursorUnlockBtn.Modal = true
 cursorUnlockBtn.Visible = false
 cursorUnlockBtn.Parent = gui
 
--- ===== TOP-CENTER 3 TRANSPARENT STAT PILLS (Same exact positioning!) =====
-local topBar = Instance.new("Frame")
-topBar.Name = "TopStatPills"
-topBar.Size = UDim2.fromOffset(556, 46)
-topBar.AnchorPoint = Vector2.new(0.5, 0)
-topBar.Position = UDim2.new(0.5, 0, 0, 14)
-topBar.BackgroundTransparency = 1
-topBar.Parent = gui
+-- Forward declarations
+local openOverlayTab: (string) -> ()
+local closeOverlay: () -> ()
+local closeReportCard: () -> ()
 
-local openModalByName: (string) -> ()
+-- ===== IN-GAME MINIMALIST TACTICAL HUD (Unobstructed Gameplay Layer) =====
+local hudLayer = Instance.new("Frame")
+hudLayer.Name = "GameplayHUD"
+hudLayer.Size = UDim2.fromScale(1, 1)
+hudLayer.BackgroundTransparency = 1
+hudLayer.ZIndex = 2
+hudLayer.Parent = gui
 
-local cashValLbl = makeTopPill(topBar, 0, Color3.fromRGB(242, 184, 54), "$", "300", function()
-	openModalByName("Shop")
+-- TOP-LEFT TELEMETRY STRIP (Inspired by Image 1 top-left clock/playtime readout)
+local topLeftStrip = Instance.new("Frame")
+topLeftStrip.Name = "TopLeftTelemetry"
+topLeftStrip.Size = UDim2.fromOffset(378, 46)
+topLeftStrip.Position = UDim2.fromOffset(22, 16)
+topLeftStrip.BackgroundColor3 = COL_SMOKE
+topLeftStrip.BackgroundTransparency = 0.58
+topLeftStrip.BorderSizePixel = 0
+topLeftStrip.ZIndex = 3
+topLeftStrip.Parent = hudLayer
+addHairline(topLeftStrip, COL_BORDER, 0.80, 1)
+
+local topLeftAccent = Instance.new("Frame")
+topLeftAccent.Size = UDim2.new(0, 2, 1, 0)
+topLeftAccent.BackgroundColor3 = COL_AMBER
+topLeftAccent.BorderSizePixel = 0
+topLeftAccent.ZIndex = 4
+topLeftAccent.Parent = topLeftStrip
+
+local function makeMetricSlot(x: number, w: number, glyph: string, valInit: string, subInit: string, onClick: () -> ()): TextLabel
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.fromOffset(w, 46)
+	btn.Position = UDim2.fromOffset(x, 0)
+	btn.BackgroundTransparency = 1
+	btn.Text = ""
+	btn.AutoButtonColor = false
+	btn.ZIndex = 4
+	btn.Parent = topLeftStrip
+
+	makeLabel(btn, UDim2.fromOffset(24, 46), UDim2.fromOffset(10, 0), glyph, 16, COL_AMBER, FONT_HDR, Enum.TextXAlignment.Center).ZIndex = 5
+	local vLbl = makeLabel(btn, UDim2.new(1, -38, 0, 22), UDim2.fromOffset(36, 5), valInit, 16, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left)
+	vLbl.ZIndex = 5
+	makeLabel(btn, UDim2.new(1, -38, 0, 14), UDim2.fromOffset(36, 26), subInit, 9, COL_MUTED, FONT_HDR, Enum.TextXAlignment.Left).ZIndex = 5
+
+	btn.MouseEnter:Connect(function()
+		btn.BackgroundColor3 = Color3.new(1, 1, 1)
+		btn.BackgroundTransparency = 0.92
+	end)
+	btn.MouseLeave:Connect(function()
+		btn.BackgroundTransparency = 1
+	end)
+	btn.MouseButton1Click:Connect(onClick)
+	return vLbl
+end
+
+local cashValLbl = makeMetricSlot(4, 126, "$", "300", "COMPANY CASH", function()
+	openOverlayTab("Shop")
 end)
-local repValLbl = makeTopPill(topBar, 190, Color3.fromRGB(78, 178, 245), "★", "0", function()
-	openModalByName("Stats")
+makeDivider(topLeftStrip, UDim2.fromOffset(132, 9), UDim2.fromOffset(1, 28), 0.82)
+local repValLbl = makeMetricSlot(135, 118, "★", "0", "REPUTATION", function()
+	openOverlayTab("Stats")
 end)
-local jobsValLbl = makeTopPill(topBar, 380, Color3.fromRGB(72, 206, 134), "✓", "0 Jobs", function()
-	openModalByName("Ticket")
+makeDivider(topLeftStrip, UDim2.fromOffset(255, 9), UDim2.fromOffset(1, 28), 0.82)
+local jobsValLbl = makeMetricSlot(258, 116, "✓", "0", "JOBS DONE", function()
+	openOverlayTab("Dispatch")
 end)
 
--- Minimal translucent Active Ticket / SLA sub-pill below the 3 top pills
-local activeBanner = Instance.new("Frame")
-activeBanner.Size = UDim2.fromOffset(390, 28)
-activeBanner.AnchorPoint = Vector2.new(0.5, 0)
-activeBanner.Position = UDim2.new(0.5, 0, 0, 64)
-activeBanner.BackgroundColor3 = COL_GLASS
-activeBanner.BackgroundTransparency = 0.48
-activeBanner.Parent = gui
-addCorner(activeBanner, 14)
-addStroke(activeBanner, COL_BORDER, 1.0, 0.82)
-local activeBannerLbl = makeText(activeBanner, UDim2.new(1, -24, 1, 0), UDim2.fromOffset(12, 0), "Waiting for client call...  •  [LCtrl] Cursor  •  [J] Jobs", 12, Color3.fromRGB(228, 234, 244), FONT_BODY, Enum.TextXAlignment.Center)
+-- TOP-RIGHT OBJECTIVE + QUICK NAV STRIP (Minimal sharp smoked glass)
+local objBox = Instance.new("Frame")
+objBox.Name = "ObjectiveReadout"
+objBox.Size = UDim2.fromOffset(356, 46)
+objBox.AnchorPoint = Vector2.new(1, 0)
+objBox.Position = UDim2.new(1, -22, 0, 16)
+objBox.BackgroundColor3 = COL_SMOKE
+objBox.BackgroundTransparency = 0.56
+objBox.BorderSizePixel = 0
+objBox.ZIndex = 3
+objBox.Parent = hudLayer
+addHairline(objBox, COL_BORDER, 0.80, 1)
 
--- ===== LEFT-EDGE CIRCULAR BUTTON (Same position!) =====
-local leftBtn, ticketDot = makeCircleIconButton(
-	gui,
-	UDim2.new(0, 18, 0.5, -28),
-	Color3.fromRGB(92, 224, 132),
-	"☎",
-	"JOBS",
-	function()
-		openModalByName("Ticket")
+local objAccent = Instance.new("Frame")
+objAccent.Size = UDim2.new(0, 2, 1, 0)
+objAccent.AnchorPoint = Vector2.new(1, 0)
+objAccent.Position = UDim2.fromScale(1, 0)
+objAccent.BackgroundColor3 = COL_AMBER
+objAccent.BorderSizePixel = 0
+objAccent.ZIndex = 4
+objAccent.Parent = objBox
+
+local objBreadcrumbLbl = makeLabel(objBox, UDim2.new(1, -20, 0, 14), UDim2.fromOffset(10, 5), "DISPATCH // STANDBY", 10, COL_AMBER, FONT_HDR, Enum.TextXAlignment.Right)
+objBreadcrumbLbl.ZIndex = 5
+local objMainLbl = makeLabel(objBox, UDim2.new(1, -20, 0, 22), UDim2.fromOffset(10, 20), "WAITING FOR CLIENT CALL", 13, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Right)
+objMainLbl.TextTruncate = Enum.TextTruncate.AtEnd
+objMainLbl.ZIndex = 5
+
+-- Compact tactical quick-tab strip tucked cleanly underneath the objective box
+local quickNav = Instance.new("Frame")
+quickNav.Name = "QuickNavStrip"
+quickNav.Size = UDim2.fromOffset(356, 24)
+quickNav.AnchorPoint = Vector2.new(1, 0)
+quickNav.Position = UDim2.new(1, -22, 0, 66)
+quickNav.BackgroundTransparency = 1
+quickNav.ZIndex = 3
+quickNav.Parent = hudLayer
+
+local quickTabs = {
+	{ Label = "JOBS", Tab = "Dispatch" },
+	{ Label = "SHOP", Tab = "Shop" },
+	{ Label = "VAN", Tab = "Van" },
+	{ Label = "STATS", Tab = "Stats" },
+	{ Label = "MENU", Tab = "Settings" },
+}
+local ticketDot: Frame
+local qW = 68
+for i, qt in ipairs(quickTabs) do
+	local qb = Instance.new("TextButton")
+	qb.Size = UDim2.fromOffset(qW, 22)
+	qb.Position = UDim2.fromOffset((i - 1) * (qW + 4), 0)
+	qb.BackgroundColor3 = COL_SMOKE
+	qb.BackgroundTransparency = 0.62
+	qb.BorderSizePixel = 0
+	qb.Text = qt.Label
+	qb.TextSize = 10
+	qb.Font = FONT_HDR
+	qb.TextColor3 = COL_MUTED
+	qb.AutoButtonColor = false
+	qb.ZIndex = 4
+	qb.Parent = quickNav
+	local st = addHairline(qb, COL_BORDER, 0.82, 1)
+
+	if qt.Tab == "Dispatch" then
+		local dot = Instance.new("Frame")
+		dot.Size = UDim2.fromOffset(5, 5)
+		dot.Position = UDim2.fromOffset(5, 8)
+		dot.BackgroundColor3 = COL_AMBER
+		dot.BorderSizePixel = 0
+		dot.Visible = false
+		dot.ZIndex = 5
+		dot.Parent = qb
+		ticketDot = dot
 	end
-)
 
--- ===== RIGHT-EDGE VERTICAL STACK OF 5 CIRCULAR BUTTONS (Same positions!) =====
-local rightStack = Instance.new("Frame")
-rightStack.Name = "RightButtons"
-rightStack.Size = UDim2.fromOffset(60, 344)
-rightStack.AnchorPoint = Vector2.new(1, 0.5)
-rightStack.Position = UDim2.new(1, -18, 0.5, 0)
-rightStack.BackgroundTransparency = 1
-rightStack.Parent = gui
+	qb.MouseEnter:Connect(function()
+		qb.BackgroundTransparency = 0.34
+		qb.TextColor3 = COL_TEXT
+		st.Color = COL_AMBER
+		st.Transparency = 0.35
+	end)
+	qb.MouseLeave:Connect(function()
+		qb.BackgroundTransparency = 0.62
+		qb.TextColor3 = COL_MUTED
+		st.Color = COL_BORDER
+		st.Transparency = 0.82
+	end)
+	qb.MouseButton1Click:Connect(function()
+		openOverlayTab(qt.Tab)
+	end)
+end
 
-makeCircleIconButton(rightStack, UDim2.fromOffset(0, 0), Color3.fromRGB(238, 102, 118), "🛒", "SHOP", function()
-	openModalByName("Shop")
-end)
-makeCircleIconButton(rightStack, UDim2.fromOffset(0, 70), Color3.fromRGB(168, 132, 248), "⚙", "SET", function()
-	openModalByName("Settings")
-end)
-makeCircleIconButton(rightStack, UDim2.fromOffset(0, 140), Color3.fromRGB(88, 186, 248), "🚐", "VAN", function()
-	openModalByName("Van")
-end)
-makeCircleIconButton(rightStack, UDim2.fromOffset(0, 210), Color3.fromRGB(242, 174, 72), "📊", "STAT", function()
-	openModalByName("Stats")
-end)
-makeCircleIconButton(rightStack, UDim2.fromOffset(0, 280), Color3.fromRGB(236, 118, 186), "?", "HELP", function()
-	openModalByName("Help")
-end)
+-- BOTTOM-LEFT SUBTLE KEYBIND HINTS (Exact Image 1 bottom-left style!)
+local hudHints = Instance.new("Frame")
+hudHints.Name = "GameplayKeyHints"
+hudHints.Size = UDim2.fromOffset(380, 22)
+hudHints.AnchorPoint = Vector2.new(0, 1)
+hudHints.Position = UDim2.new(0, 22, 1, -20)
+hudHints.BackgroundTransparency = 1
+hudHints.ZIndex = 3
+hudHints.Parent = hudLayer
 
--- ===== DRIVING HUD BAR (Minimal translucent capsule above native Roblox hotbar) =====
+do
+	local x = 0
+	x = addKeyHint(hudHints, x, "LCTRL", "Cursor")
+	x = addKeyHint(hudHints, x, "J", "Dispatch")
+	addKeyHint(hudHints, x, "M", "Menu")
+end
+
+-- DRIVING TELEMETRY BAR (Sharp smoked glass above Roblox hotbar)
 local driveBar = Instance.new("Frame")
 driveBar.Name = "DrivingHUD"
-driveBar.Size = UDim2.fromOffset(404, 46)
+driveBar.Size = UDim2.fromOffset(396, 42)
 driveBar.AnchorPoint = Vector2.new(0.5, 1)
-driveBar.Position = UDim2.new(0.5, 0, 1, -96)
-driveBar.BackgroundColor3 = COL_GLASS
-driveBar.BackgroundTransparency = 0.36
+driveBar.Position = UDim2.new(0.5, 0, 1, -94)
+driveBar.BackgroundColor3 = COL_SMOKE
+driveBar.BackgroundTransparency = 0.44
+driveBar.BorderSizePixel = 0
 driveBar.Visible = false
-driveBar.Parent = gui
-addCorner(driveBar, 23)
-addStroke(driveBar, COL_BORDER, 1.2, 0.74)
+driveBar.ZIndex = 4
+driveBar.Parent = hudLayer
+addHairline(driveBar, COL_BORDER, 0.70, 1)
 
-local speedLbl = makeText(driveBar, UDim2.fromOffset(110, 46), UDim2.fromOffset(18, 0), "0 MPH", 18, Color3.fromRGB(130, 224, 255), FONT_TITLE, Enum.TextXAlignment.Left)
-makeText(driveBar, UDim2.fromOffset(124, 46), UDim2.fromOffset(128, 0), "WASD Drive", 13, COL_MUTED, FONT_BODY, Enum.TextXAlignment.Center)
-local exitVanBtn = makeSimpleActionBtn(driveBar, UDim2.fromOffset(132, 32), UDim2.fromOffset(262, 7), "EXIT [F/Space]", Color3.fromRGB(224, 82, 96))
-exitVanBtn.TextSize = 12
-exitVanBtn.Modal = false
-exitVanBtn.MouseButton1Click:Connect(function()
+local driveAccent = Instance.new("Frame")
+driveAccent.Size = UDim2.new(0, 3, 1, 0)
+driveAccent.BackgroundColor3 = COL_AMBER
+driveAccent.BorderSizePixel = 0
+driveAccent.ZIndex = 5
+driveAccent.Parent = driveBar
+
+local speedLbl = makeLabel(driveBar, UDim2.fromOffset(112, 42), UDim2.fromOffset(16, 0), "0 MPH", 18, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left)
+speedLbl.ZIndex = 5
+makeLabel(driveBar, UDim2.fromOffset(124, 42), UDim2.fromOffset(132, 0), "WASD // DRIVE", 11, COL_MUTED, FONT_HDR, Enum.TextXAlignment.Center).ZIndex = 5
+local exitVanBtn = makeTacticalBtn(driveBar, UDim2.fromOffset(122, 28), UDim2.fromOffset(264, 7), "EXIT [F]", "DANGER", function()
 	Net.getEvent("RequestAction"):FireServer("EXIT_VAN")
 end)
+exitVanBtn.Modal = false
+exitVanBtn.ZIndex = 5
 
--- ===== NOTIFICATION TOAST (Minimal frosted capsule) =====
+-- MINIMAL SHARP NOTIFICATION TOAST
 local toastFrame = Instance.new("Frame")
-toastFrame.Size = UDim2.fromOffset(460, 36)
+toastFrame.Name = "NotificationToast"
+toastFrame.Size = UDim2.fromOffset(480, 34)
 toastFrame.AnchorPoint = Vector2.new(0.5, 1)
-toastFrame.Position = UDim2.new(0.5, 0, 1, -96)
-toastFrame.BackgroundColor3 = COL_GLASS
-toastFrame.BackgroundTransparency = 0.30
+toastFrame.Position = UDim2.new(0.5, 0, 1, -94)
+toastFrame.BackgroundColor3 = COL_SMOKE
+toastFrame.BackgroundTransparency = 0.28
+toastFrame.BorderSizePixel = 0
 toastFrame.Visible = false
+toastFrame.ZIndex = 24
 toastFrame.Parent = gui
-addCorner(toastFrame, 18)
-local toastStroke = addStroke(toastFrame, COL_BORDER, 1.2, 0.68)
-local toastLbl = makeText(toastFrame, UDim2.new(1, -28, 1, 0), UDim2.fromOffset(14, 0), "", 13, COL_TEXT, FONT_MED, Enum.TextXAlignment.Center)
+addHairline(toastFrame, COL_BORDER, 0.72, 1)
+
+local toastBar = Instance.new("Frame")
+toastBar.Size = UDim2.new(0, 3, 1, 0)
+toastBar.BackgroundColor3 = COL_AMBER
+toastBar.BorderSizePixel = 0
+toastBar.ZIndex = 25
+toastBar.Parent = toastFrame
+
+local toastLbl = makeLabel(toastFrame, UDim2.new(1, -24, 1, 0), UDim2.fromOffset(14, 0), "", 13, COL_TEXT, FONT_BODY, Enum.TextXAlignment.Left)
+toastLbl.TextTruncate = Enum.TextTruncate.AtEnd
+toastLbl.ZIndex = 25
 
 local toastToken = 0
 local function showToast(kind: string, text: string)
@@ -431,22 +571,19 @@ local function showToast(kind: string, text: string)
 	local myToken = toastToken
 	toastLbl.Text = text
 	if kind == "success" then
-		toastStroke.Color = Color3.fromRGB(88, 226, 152)
-		toastStroke.Transparency = 0.35
-		toastLbl.TextColor3 = Color3.fromRGB(205, 252, 224)
+		toastBar.BackgroundColor3 = COL_OK
+		toastLbl.TextColor3 = Color3.fromRGB(220, 250, 232)
 	elseif kind == "warn" then
-		toastStroke.Color = Color3.fromRGB(246, 188, 72)
-		toastStroke.Transparency = 0.35
-		toastLbl.TextColor3 = Color3.fromRGB(255, 236, 182)
+		toastBar.BackgroundColor3 = COL_AMBER
+		toastLbl.TextColor3 = Color3.fromRGB(255, 236, 198)
 	else
-		toastStroke.Color = Color3.fromRGB(110, 198, 255)
-		toastStroke.Transparency = 0.45
+		toastBar.BackgroundColor3 = COL_BORDER
 		toastLbl.TextColor3 = COL_TEXT
 	end
 	toastFrame.Position = if DialogueController.isActive()
-		then UDim2.new(0.5, 0, 0, 100)
-		elseif currentSeat then UDim2.new(0.5, 0, 1, -152)
-		else UDim2.new(0.5, 0, 1, -96)
+		then UDim2.new(0.5, 0, 0, 102)
+		elseif currentSeat then UDim2.new(0.5, 0, 1, -148)
+		else UDim2.new(0.5, 0, 1, -94)
 	toastFrame.Visible = true
 	task.delay(3.8, function()
 		if toastToken == myToken then
@@ -455,222 +592,458 @@ local function showToast(kind: string, text: string)
 	end)
 end
 
--- ===== MODAL BACKDROP =====
-local modalDim = Instance.new("Frame")
-modalDim.Name = "ModalBackdrop"
-modalDim.Size = UDim2.fromScale(1, 1)
-modalDim.BackgroundColor3 = Color3.fromRGB(8, 10, 16)
-modalDim.BackgroundTransparency = 0.58
-modalDim.Visible = false
-modalDim.ZIndex = 10
-modalDim.Parent = gui
+-- ===== FULL-SCREEN TACTICAL OPERATIONS OVERLAY (Image 1 Style!) =====
+local overlayRoot = Instance.new("Frame")
+overlayRoot.Name = "TacticalOperationsOverlay"
+overlayRoot.Size = UDim2.fromScale(1, 1)
+overlayRoot.BackgroundColor3 = COL_SMOKE
+overlayRoot.BackgroundTransparency = 0.42
+overlayRoot.BorderSizePixel = 0
+overlayRoot.Visible = false
+overlayRoot.ZIndex = 12
+overlayRoot.Parent = gui
 
-local allModals: { [string]: Frame } = {}
+-- Subtle warm-left / cool-right atmospheric tint gradient (matches Image 1!)
+local overlayGrad = Instance.new("UIGradient")
+overlayGrad.Rotation = 15
+overlayGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(48, 38, 22)),
+	ColorSequenceKeypoint.new(0.45, Color3.fromRGB(16, 20, 26)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(18, 32, 46)),
+})
+overlayGrad.Parent = overlayRoot
 
--- Central cursor lock/free + auto-hide controller
-local function syncCursorState()
-	local zoomActive = WorkZoomController.isActive()
-	local chatActive = DialogueController.isActive()
-	local free = cursorUnlocked or modalDim.Visible or zoomActive or chatActive
-	cursorUnlockBtn.Visible = free
-	UserInputService.MouseIconEnabled = free or (not settings.FirstPerson)
-	crosshair.Visible = settings.Crosshair and not free
+-- Subtle left & right curved-feel telemetry edge tick marks (Signature Image 1 detail!)
+for i = 0, 13 do
+	local yScale = 0.08 + i * 0.064
+	local curveShift = math.floor(math.abs(i - 6.5) * 1.4)
+	local tickL = Instance.new("Frame")
+	tickL.Size = UDim2.fromOffset(14, 1)
+	tickL.Position = UDim2.new(0, 14 + curveShift, yScale, 0)
+	tickL.BackgroundColor3 = COL_BORDER
+	tickL.BackgroundTransparency = 0.76
+	tickL.BorderSizePixel = 0
+	tickL.ZIndex = 13
+	tickL.Parent = overlayRoot
+
+	local tickR = Instance.new("Frame")
+	tickR.Size = UDim2.fromOffset(14, 1)
+	tickR.AnchorPoint = Vector2.new(1, 0)
+	tickR.Position = UDim2.new(1, -(14 + curveShift), yScale, 0)
+	tickR.BackgroundColor3 = COL_BORDER
+	tickR.BackgroundTransparency = 0.76
+	tickR.BorderSizePixel = 0
+	tickR.ZIndex = 13
+	tickR.Parent = overlayRoot
 end
 
-local function closeAllModals()
-	for _, m in pairs(allModals) do
-		m.Visible = false
-	end
-	modalDim.Visible = false
-	syncCursorState()
+-- Top-left Overlay Telemetry (Exact Image 1 top-left status block!)
+local ovTopStats = Instance.new("Frame")
+ovTopStats.Size = UDim2.fromOffset(420, 44)
+ovTopStats.Position = UDim2.new(0.07, 0, 0.055, 0)
+ovTopStats.BackgroundTransparency = 1
+ovTopStats.ZIndex = 14
+ovTopStats.Parent = overlayRoot
+
+local ovCashLbl = makeLabel(ovTopStats, UDim2.fromOffset(120, 22), UDim2.fromOffset(26, 0), "$300", 16, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left)
+ovCashLbl.ZIndex = 15
+makeLabel(ovTopStats, UDim2.fromOffset(22, 36), UDim2.fromOffset(0, 2), "$", 18, COL_AMBER, FONT_HDR, Enum.TextXAlignment.Center).ZIndex = 15
+makeLabel(ovTopStats, UDim2.fromOffset(120, 14), UDim2.fromOffset(26, 21), "BYTELINK FUNDS", 10, COL_MUTED, FONT_HDR, Enum.TextXAlignment.Left).ZIndex = 15
+
+local ovRepLbl = makeLabel(ovTopStats, UDim2.fromOffset(130, 22), UDim2.fromOffset(180, 0), "0 REP • 0 JOBS", 16, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left)
+ovRepLbl.ZIndex = 15
+makeLabel(ovTopStats, UDim2.fromOffset(22, 36), UDim2.fromOffset(152, 2), "★", 18, COL_AMBER, FONT_HDR, Enum.TextXAlignment.Center).ZIndex = 15
+makeLabel(ovTopStats, UDim2.fromOffset(150, 14), UDim2.fromOffset(180, 21), "SAN ISIDRO BRANCH", 10, COL_MUTED, FONT_HDR, Enum.TextXAlignment.Left).ZIndex = 15
+
+-- Left Vertical Navigation Rail (Exact Image 1 left column with amber active bar!)
+local navRail = Instance.new("Frame")
+navRail.Name = "LeftNavRail"
+navRail.Size = UDim2.fromOffset(216, 360)
+navRail.AnchorPoint = Vector2.new(0, 0.5)
+navRail.Position = UDim2.new(0.07, 0, 0.53, 0)
+navRail.BackgroundTransparency = 1
+navRail.ZIndex = 14
+navRail.Parent = overlayRoot
+
+local navDefs = {
+	{ Id = "Resume", Label = "RESUME" },
+	{ Id = "Dispatch", Label = "DISPATCH" },
+	{ Id = "Shop", Label = "SUPPLY SHOP" },
+	{ Id = "Van", Label = "SERVICE VAN" },
+	{ Id = "Stats", Label = "COMPANY STATS" },
+	{ Id = "Settings", Label = "SETTINGS" },
+	{ Id = "Help", Label = "FIELD GUIDE" },
+}
+
+local navRowState: { [string]: { Btn: TextButton, Bar: Frame, Label: TextLabel } } = {}
+local contentPages: { [string]: Frame } = {}
+
+-- Right Main Content Container (Image 1 right workspace)
+local contentHost = Instance.new("Frame")
+contentHost.Name = "RightContentHost"
+contentHost.Size = UDim2.new(0.56, 0, 0.72, 0)
+contentHost.AnchorPoint = Vector2.new(0, 0.5)
+contentHost.Position = UDim2.new(0.35, 0, 0.52, 0)
+contentHost.BackgroundTransparency = 1
+contentHost.ZIndex = 14
+contentHost.Parent = overlayRoot
+
+-- Bottom-left Overlay Keybind Legend (`(ESC) Back   (J) Dispatch`)
+local ovHints = Instance.new("Frame")
+ovHints.Size = UDim2.fromOffset(420, 22)
+ovHints.Position = UDim2.new(0.07, 0, 0.91, 0)
+ovHints.BackgroundTransparency = 1
+ovHints.ZIndex = 15
+ovHints.Parent = overlayRoot
+do
+	local x = 0
+	x = addKeyHint(ovHints, x, "ESC", "Back / Resume")
+	addKeyHint(ovHints, x, "J", "Dispatch")
 end
 
--- ===== 1. SETTINGS MODAL =====
-local settingsOuter, settingsBody = createGlassModal(modalDim, "Settings", 420, 320, closeAllModals)
-allModals.Settings = settingsOuter
+local function makeContentPage(id: string): Frame
+	local f = Instance.new("Frame")
+	f.Name = "Page_" .. id
+	f.Size = UDim2.fromScale(1, 1)
+	f.BackgroundTransparency = 1
+	f.Visible = false
+	f.ZIndex = 14
+	f.Parent = contentHost
+	contentPages[id] = f
+	return f
+end
 
-local function addSettingsToggleRow(rowIndex: number, labelText: string, initialVal: boolean, onToggle: (boolean) -> ())
-	local y = 14 + (rowIndex - 1) * 60
-	local row = Instance.new("Frame")
-	row.Size = UDim2.new(1, -32, 0, 50)
-	row.Position = UDim2.fromOffset(16, y)
-	row.BackgroundColor3 = COL_GLASS_ROW
-	row.BackgroundTransparency = 0.48
-	row.ZIndex = 14
-	row.Parent = settingsBody
-	addCorner(row, 12)
-	addStroke(row, COL_BORDER, 1.0, 0.84)
+-- Build Left Nav Items
+for idx, def in ipairs(navDefs) do
+	local y = (idx - 1) * 48
+	local btn = Instance.new("TextButton")
+	btn.Name = "Nav_" .. def.Id
+	btn.Size = UDim2.new(1, 0, 0, 40)
+	btn.Position = UDim2.fromOffset(0, y)
+	btn.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	btn.BackgroundTransparency = 1
+	btn.BorderSizePixel = 0
+	btn.Text = ""
+	btn.Modal = true
+	btn.AutoButtonColor = false
+	btn.ZIndex = 15
+	btn.Parent = navRail
 
-	makeText(row, UDim2.new(1, -100, 1, 0), UDim2.fromOffset(16, 0), labelText, 15, COL_TEXT, FONT_MED, Enum.TextXAlignment.Left)
+	local rowGrad = Instance.new("UIGradient")
+	rowGrad.Transparency = NumberSequence.new({
+		NumberSequenceKeypoint.new(0, 0.0),
+		NumberSequenceKeypoint.new(1, 0.95),
+	})
+	rowGrad.Parent = btn
 
-	local track = Instance.new("TextButton")
-	track.Size = UDim2.fromOffset(54, 26)
-	track.AnchorPoint = Vector2.new(1, 0.5)
-	track.Position = UDim2.new(1, -14, 0.5, 0)
-	track.BackgroundColor3 = Color3.fromRGB(12, 14, 20)
-	track.BackgroundTransparency = 0.30
-	track.Text = ""
-	track.Modal = true
-	track.AutoButtonColor = false
-	track.ZIndex = 15
-	track.Parent = row
-	addCorner(track, 13)
-	addStroke(track, COL_BORDER, 1.0, 0.78)
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(0, 3, 1, 0)
+	bar.BackgroundColor3 = COL_AMBER
+	bar.BorderSizePixel = 0
+	bar.Visible = false
+	bar.ZIndex = 16
+	bar.Parent = btn
 
-	local knob = Instance.new("Frame")
-	knob.Size = UDim2.fromOffset(18, 18)
-	knob.AnchorPoint = Vector2.new(0, 0.5)
-	knob.Position = if initialVal then UDim2.new(1, -22, 0.5, 0) else UDim2.new(0, 4, 0.5, 0)
-	knob.BackgroundColor3 = if initialVal then COL_TOGGLE_ON else COL_TOGGLE_OFF
-	knob.ZIndex = 16
-	knob.Parent = track
-	addCorner(knob, 9)
+	local lbl = makeLabel(btn, UDim2.new(1, -20, 1, 0), UDim2.fromOffset(18, 0), def.Label, 14, COL_MUTED, FONT_HDR, Enum.TextXAlignment.Left)
+	lbl.ZIndex = 16
 
-	local stateVal = initialVal
-	track.MouseButton1Click:Connect(function()
-		stateVal = not stateVal
-		TweenService:Create(knob, TweenInfo.new(0.16, Enum.EasingStyle.Quad), {
-			Position = if stateVal then UDim2.new(1, -22, 0.5, 0) else UDim2.new(0, 4, 0.5, 0),
-			BackgroundColor3 = if stateVal then COL_TOGGLE_ON else COL_TOGGLE_OFF,
-		}):Play()
-		onToggle(stateVal)
+	makeDivider(navRail, UDim2.fromOffset(0, y + 43), UDim2.new(1, 0, 0, 1), 0.86)
+
+	btn.MouseEnter:Connect(function()
+		if activeTabId ~= def.Id then
+			btn.BackgroundTransparency = 0.92
+			lbl.TextColor3 = COL_TEXT
+		end
 	end)
+	btn.MouseLeave:Connect(function()
+		if activeTabId ~= def.Id then
+			btn.BackgroundTransparency = 1
+			lbl.TextColor3 = COL_MUTED
+		end
+	end)
+	btn.MouseButton1Click:Connect(function()
+		if def.Id == "Resume" then
+			closeOverlay()
+		else
+			openOverlayTab(def.Id)
+		end
+	end)
+
+	navRowState[def.Id] = { Btn = btn, Bar = bar, Label = lbl }
 end
 
-addSettingsToggleRow(1, "Music", settings.Music, function(v)
-	settings.Music = v
-	showToast("info", "Music " .. (if v then "Enabled" else "Muted"))
-end)
-addSettingsToggleRow(2, "SFX", settings.SFX, function(v)
-	settings.SFX = v
-	showToast("info", "Sound Effects " .. (if v then "Enabled" else "Muted"))
-end)
-addSettingsToggleRow(3, "First-Person Lock", settings.FirstPerson, function(v)
-	settings.FirstPerson = v
-	player.CameraMode = if v then Enum.CameraMode.LockFirstPerson else Enum.CameraMode.Classic
-	syncCursorState()
-	showToast("info", if v then "Camera: First-Person Lock" else "Camera: Free / 3rd Person")
-end)
-addSettingsToggleRow(4, "Crosshair", settings.Crosshair, function(v)
-	settings.Crosshair = v
-	syncCursorState()
+-- ===== PAGE 1: DISPATCH =====
+local dispatchPage = makeContentPage("Dispatch")
+makeSectionHeader(dispatchPage, "BYTELINK // OPERATIONS // ", "DISPATCH", "DISPATCH TICKET", function()
+	closeOverlay()
 end)
 
--- ===== 2. TICKET DISPATCH MODAL =====
-local ticketOuter, ticketBody = createGlassModal(modalDim, "Dispatch", 468, 344, closeAllModals)
-allModals.Ticket = ticketOuter
+local tmBadge = makeLabel(dispatchPage, UDim2.new(1, 0, 0, 18), UDim2.fromOffset(0, 74), "STANDBY", 12, COL_AMBER, FONT_HDR, Enum.TextXAlignment.Left)
+tmBadge.ZIndex = 15
+local tmTitle = makeLabel(dispatchPage, UDim2.new(1, 0, 0, 28), UDim2.fromOffset(0, 94), "NO TICKETS WAITING", 22, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left)
+tmTitle.ZIndex = 15
+local tmMeta = makeLabel(dispatchPage, UDim2.new(1, 0, 0, 18), UDim2.fromOffset(0, 126), "BYTELINK FIBER • BRGY. SAN ISIDRO", 12, COL_MUTED, FONT_HDR, Enum.TextXAlignment.Left)
+tmMeta.ZIndex = 15
 
-local tmBadge = makeText(ticketBody, UDim2.new(1, -32, 0, 18), UDim2.fromOffset(16, 10), "INCOMING TICKET", 11, Color3.fromRGB(115, 206, 255), FONT_TITLE, Enum.TextXAlignment.Left)
-local tmTitle = makeText(ticketBody, UDim2.new(1, -32, 0, 26), UDim2.fromOffset(16, 28), "Ticket Title", 18, COL_TEXT, FONT_TITLE, Enum.TextXAlignment.Left)
-local tmMeta = makeText(ticketBody, UDim2.new(1, -32, 0, 18), UDim2.fromOffset(16, 56), "Client • Address", 12, COL_MUTED, FONT_BODY, Enum.TextXAlignment.Left)
+local tmBox = Instance.new("Frame")
+tmBox.Size = UDim2.new(1, 0, 0, 142)
+tmBox.Position = UDim2.fromOffset(0, 156)
+tmBox.BackgroundColor3 = COL_SMOKE
+tmBox.BackgroundTransparency = 0.56
+tmBox.BorderSizePixel = 0
+tmBox.ZIndex = 15
+tmBox.Parent = dispatchPage
+addHairline(tmBox, COL_BORDER, 0.76, 1)
 
-local tmSummaryBox = Instance.new("Frame")
-tmSummaryBox.Size = UDim2.new(1, -32, 0, 118)
-tmSummaryBox.Position = UDim2.fromOffset(16, 82)
-tmSummaryBox.BackgroundColor3 = COL_GLASS_ROW
-tmSummaryBox.BackgroundTransparency = 0.48
-tmSummaryBox.ZIndex = 14
-tmSummaryBox.Parent = ticketBody
-addCorner(tmSummaryBox, 12)
-addStroke(tmSummaryBox, COL_BORDER, 1.0, 0.85)
-
-local tmSummary = makeText(tmSummaryBox, UDim2.new(1, -24, 0, 52), UDim2.fromOffset(12, 8), "", 13, COL_TEXT, FONT_BODY, Enum.TextXAlignment.Left)
+local tmSummary = makeLabel(tmBox, UDim2.new(1, -28, 0, 58), UDim2.fromOffset(14, 12), "", 14, COL_TEXT, FONT_BODY, Enum.TextXAlignment.Left)
 tmSummary.TextWrapped = true
 tmSummary.TextYAlignment = Enum.TextYAlignment.Top
-local tmReq = makeText(tmSummaryBox, UDim2.new(1, -24, 0, 52), UDim2.fromOffset(12, 62), "", 12, Color3.fromRGB(248, 218, 128), FONT_BODY, Enum.TextXAlignment.Left)
+tmSummary.ZIndex = 16
+makeDivider(tmBox, UDim2.fromOffset(14, 76), UDim2.new(1, -28, 0, 1), 0.84)
+local tmReq = makeLabel(tmBox, UDim2.new(1, -28, 0, 52), UDim2.fromOffset(14, 84), "", 12, Color3.fromRGB(246, 212, 134), FONT_BODY, Enum.TextXAlignment.Left)
 tmReq.TextWrapped = true
 tmReq.TextYAlignment = Enum.TextYAlignment.Top
+tmReq.ZIndex = 16
 
-local tmPay = makeText(ticketBody, UDim2.new(1, -32, 0, 22), UDim2.fromOffset(16, 208), "", 13, Color3.fromRGB(108, 232, 158), FONT_TITLE, Enum.TextXAlignment.Left)
-local tmPrimaryBtn = makeSimpleActionBtn(ticketBody, UDim2.fromOffset(204, 38), UDim2.fromOffset(16, 238), "ACCEPT TICKET", Color3.fromRGB(52, 182, 108))
-local tmSecondaryBtn = makeSimpleActionBtn(ticketBody, UDim2.fromOffset(160, 38), UDim2.fromOffset(232, 238), "ABANDON (-8)", Color3.fromRGB(214, 78, 92))
+local tmPay = makeLabel(dispatchPage, UDim2.new(1, 0, 0, 22), UDim2.fromOffset(0, 314), "", 14, COL_OK, FONT_HDR, Enum.TextXAlignment.Left)
+tmPay.ZIndex = 15
 
--- ===== 3. DIAGNOSTIC REPORT MODAL =====
-local reportOuter, reportBody, reportTitleLbl = createGlassModal(modalDim, "Diagnostics", 510, 468, closeAllModals)
-allModals.Report = reportOuter
+local tmPrimaryBtn = makeTacticalBtn(dispatchPage, UDim2.fromOffset(210, 40), UDim2.fromOffset(0, 352), "ACCEPT TICKET", "AMBER")
+local tmSecondaryBtn = makeTacticalBtn(dispatchPage, UDim2.fromOffset(180, 40), UDim2.fromOffset(224, 352), "ABANDON (-8)", "DANGER")
+local tmCloseBtn = makeTacticalBtn(dispatchPage, UDim2.fromOffset(140, 40), UDim2.fromOffset(418, 352), "CLOSE", "OUTLINE", function()
+	closeOverlay()
+end)
 
-local rmScore = makeText(reportBody, UDim2.new(1, -32, 0, 28), UDim2.fromOffset(16, 10), "100% — GOOD SERVICE", 20, Color3.fromRGB(98, 236, 154), FONT_TITLE, Enum.TextXAlignment.Left)
-local rmBox = Instance.new("Frame")
-rmBox.Size = UDim2.new(1, -32, 0, 268)
-rmBox.Position = UDim2.fromOffset(16, 46)
-rmBox.BackgroundColor3 = COL_GLASS_ROW
-rmBox.BackgroundTransparency = 0.48
-rmBox.ZIndex = 14
-rmBox.Parent = reportBody
-addCorner(rmBox, 12)
-addStroke(rmBox, COL_BORDER, 1.0, 0.85)
-local rmList = makeText(rmBox, UDim2.new(1, -20, 1, -16), UDim2.fromOffset(10, 8), "", 12, COL_TEXT, Enum.Font.Code, Enum.TextXAlignment.Left)
-rmList.TextWrapped = true
-rmList.TextYAlignment = Enum.TextYAlignment.Top
-
-local rmSummary = makeText(reportBody, UDim2.new(1, -32, 0, 26), UDim2.fromOffset(16, 322), "", 14, Color3.fromRGB(248, 218, 128), FONT_TITLE, Enum.TextXAlignment.Left)
-local rmActionBtn = makeSimpleActionBtn(reportBody, UDim2.fromOffset(196, 38), UDim2.fromOffset(16, 356), "SUBMIT JOB", Color3.fromRGB(52, 182, 108))
-
--- ===== 4. SUPPLY SHOP MODAL =====
-local shopOuter, shopBody = createGlassModal(modalDim, "Supply Shop", 456, 382, closeAllModals)
-allModals.Shop = shopOuter
+-- ===== PAGE 2: SUPPLY SHOP =====
+local shopPage = makeContentPage("Shop")
+makeSectionHeader(shopPage, "BYTELINK // LOGISTICS // ", "SUPPLY", "SUPPLY SHOP", function()
+	closeOverlay()
+end)
 
 local shopStockLabels: { [string]: TextLabel } = {}
 for idx, itemId in ipairs(Items.Order) do
 	local def = Items.Defs[itemId]
 	local row = Instance.new("Frame")
-	row.Size = UDim2.new(1, -32, 0, 54)
-	row.Position = UDim2.fromOffset(16, 12 + (idx - 1) * 62)
-	row.BackgroundColor3 = COL_GLASS_ROW
-	row.BackgroundTransparency = 0.48
-	row.ZIndex = 14
-	row.Parent = shopBody
-	addCorner(row, 12)
-	addStroke(row, COL_BORDER, 1.0, 0.85)
+	row.Size = UDim2.new(1, 0, 0, 54)
+	row.Position = UDim2.fromOffset(0, 74 + (idx - 1) * 62)
+	row.BackgroundColor3 = COL_SMOKE
+	row.BackgroundTransparency = 0.56
+	row.BorderSizePixel = 0
+	row.ZIndex = 15
+	row.Parent = shopPage
+	addHairline(row, COL_BORDER, 0.78, 1)
 
-	local swatch = Instance.new("Frame")
-	swatch.Size = UDim2.fromOffset(26, 26)
-	swatch.Position = UDim2.fromOffset(12, 14)
-	swatch.BackgroundColor3 = def.Color
-	swatch.ZIndex = 15
-	swatch.Parent = row
-	addCorner(swatch, 7)
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(0, 3, 1, 0)
+	bar.BackgroundColor3 = def.Color
+	bar.BorderSizePixel = 0
+	bar.ZIndex = 16
+	bar.Parent = row
 
-	makeText(row, UDim2.fromOffset(180, 22), UDim2.fromOffset(48, 7), def.ShortName, 14, COL_TEXT, FONT_TITLE, Enum.TextXAlignment.Left)
-	local stkLbl = makeText(row, UDim2.fromOffset(180, 18), UDim2.fromOffset(48, 28), "Branch Stock: 0", 12, COL_MUTED, FONT_BODY, Enum.TextXAlignment.Left)
+	makeLabel(row, UDim2.fromOffset(240, 22), UDim2.fromOffset(16, 6), def.ShortName:upper(), 15, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left).ZIndex = 16
+	local stkLbl = makeLabel(row, UDim2.fromOffset(240, 16), UDim2.fromOffset(16, 30), "BRANCH STOCK: 0", 11, COL_MUTED, FONT_HDR, Enum.TextXAlignment.Left)
+	stkLbl.ZIndex = 16
 	shopStockLabels[itemId] = stkLbl
 
-	local buyBtn = makeSimpleActionBtn(row, UDim2.fromOffset(106, 34), UDim2.new(1, -118, 0.5, -17), "BUY $" .. def.Cost, Color3.fromRGB(52, 182, 108))
-	buyBtn.TextSize = 13
-	buyBtn.MouseButton1Click:Connect(function()
+	local buyBtn = makeTacticalBtn(row, UDim2.fromOffset(124, 34), UDim2.new(1, -134, 0.5, -17), "BUY $" .. def.Cost, "AMBER", function()
 		Net.getEvent("RequestAction"):FireServer("BUY_ITEM", itemId)
 	end)
+	buyBtn.ZIndex = 16
 end
 
--- ===== 5. INFO MODAL (Van, Stats, Help) =====
-local infoOuter, infoBody, infoTitleLbl = createGlassModal(modalDim, "Status", 436, 290, closeAllModals)
-allModals.Info = infoOuter
-local infoBox = Instance.new("Frame")
-infoBox.Size = UDim2.new(1, -32, 1, -28)
-infoBox.Position = UDim2.fromOffset(16, 12)
-infoBox.BackgroundColor3 = COL_GLASS_ROW
-infoBox.BackgroundTransparency = 0.48
-infoBox.ZIndex = 14
-infoBox.Parent = infoBody
-addCorner(infoBox, 12)
-addStroke(infoBox, COL_BORDER, 1.0, 0.85)
-local infoContentLbl = makeText(infoBox, UDim2.new(1, -24, 1, -20), UDim2.fromOffset(12, 10), "", 13, COL_TEXT, FONT_BODY, Enum.TextXAlignment.Left)
-infoContentLbl.TextWrapped = true
-infoContentLbl.TextYAlignment = Enum.TextYAlignment.Top
+-- ===== PAGE 3: SETTINGS (Exact Image 1 Settings Layout!) =====
+local settingsPage = makeContentPage("Settings")
+makeSectionHeader(settingsPage, "BYTELINK // SYSTEM // ", "SETTINGS", "INTERFACE & AUDIO", function()
+	closeOverlay()
+end)
 
--- ===== MODAL OPENERS =====
-local function showModalFrame(frame: Frame)
-	if DialogueController.isActive() then
-		DialogueController.close(true)
-	end
-	for _, m in pairs(allModals) do
-		m.Visible = false
-	end
-	modalDim.Visible = true
-	frame.Visible = true
+makeLabel(settingsPage, UDim2.fromOffset(260, 18), UDim2.fromOffset(0, 78), "AUDIO CHANNELS", 13, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left).ZIndex = 15
+makeDivider(settingsPage, UDim2.fromOffset(0, 100), UDim2.fromOffset(1, 64), 0.78)
+addTacticalCheckbox(settingsPage, UDim2.fromOffset(10, 102), "Enable Music", settings.Music, function(v)
+	settings.Music = v
+	showToast("info", "Music " .. (if v then "Enabled" else "Muted"))
+end)
+addTacticalCheckbox(settingsPage, UDim2.fromOffset(10, 134), "Enable Sound Effects", settings.SFX, function(v)
+	settings.SFX = v
+	showToast("info", "Sound Effects " .. (if v then "Enabled" else "Muted"))
+end)
+
+makeLabel(settingsPage, UDim2.fromOffset(260, 18), UDim2.fromOffset(290, 78), "CAMERA & HUD", 13, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left).ZIndex = 15
+makeDivider(settingsPage, UDim2.fromOffset(290, 100), UDim2.fromOffset(1, 64), 0.78)
+addTacticalCheckbox(settingsPage, UDim2.fromOffset(300, 102), "First-Person Lock", settings.FirstPerson, function(v)
+	settings.FirstPerson = v
+	player.CameraMode = if v then Enum.CameraMode.LockFirstPerson else Enum.CameraMode.Classic
+	showToast("info", if v then "Camera: First-Person Lock" else "Camera: Free / 3rd Person")
+end)
+addTacticalCheckbox(settingsPage, UDim2.fromOffset(300, 134), "Center Crosshair", settings.Crosshair, function(v)
+	settings.Crosshair = v
+end)
+
+-- Lower secondary subsection just like Image 1's "EFFECTS" section
+makeLabel(settingsPage, UDim2.fromOffset(320, 14), UDim2.fromOffset(0, 212), "BYTELINK // CONTROLS // ", 11, COL_MUTED, FONT_HDR, Enum.TextXAlignment.Left).ZIndex = 15
+makeLabel(settingsPage, UDim2.fromOffset(160, 14), UDim2.fromOffset(166, 212), "KEYBINDS", 11, COL_AMBER, FONT_HDR, Enum.TextXAlignment.Left).ZIndex = 15
+makeLabel(settingsPage, UDim2.new(1, 0, 0, 30), UDim2.fromOffset(0, 228), "FIELD CONTROLS", 24, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Left).ZIndex = 15
+makeDivider(settingsPage, UDim2.fromOffset(0, 264), UDim2.new(1, 0, 0, 1), 0.74)
+
+local ctrlBox = Instance.new("Frame")
+ctrlBox.Size = UDim2.new(1, 0, 0, 62)
+ctrlBox.Position = UDim2.fromOffset(0, 278)
+ctrlBox.BackgroundColor3 = COL_SMOKE
+ctrlBox.BackgroundTransparency = 0.56
+ctrlBox.BorderSizePixel = 0
+ctrlBox.ZIndex = 15
+ctrlBox.Parent = settingsPage
+addHairline(ctrlBox, COL_BORDER, 0.78, 1)
+local ctrlLbl = makeLabel(
+	ctrlBox,
+	UDim2.new(1, -24, 1, -12),
+	UDim2.fromOffset(12, 6),
+	"[LCTRL / TAB] Free or Lock Cursor    •    [J] Dispatch    •    [M] Operations Menu\n[E] Interact / Talk / Shout Ayo!    •    [G] Van Ladder    •    [F] Exit Van / Submit Job",
+	12,
+	COL_MUTED,
+	FONT_BODY,
+	Enum.TextXAlignment.Left
+)
+ctrlLbl.TextWrapped = true
+ctrlLbl.ZIndex = 16
+
+makeTacticalBtn(settingsPage, UDim2.fromOffset(210, 40), UDim2.fromOffset(0, 360), "SAVE & CLOSE", "AMBER", function()
+	closeOverlay()
+end)
+makeTacticalBtn(settingsPage, UDim2.fromOffset(180, 40), UDim2.fromOffset(224, 360), "CLOSE", "OUTLINE", function()
+	closeOverlay()
+end)
+
+-- ===== PAGE 4: SERVICE VAN / STATS / FIELD GUIDE (Clean architectural info panels) =====
+local function makeInfoPage(id: string, breadLeaf: string, headerTitle: string): TextLabel
+	local pg = makeContentPage(id)
+	makeSectionHeader(pg, "BYTELINK // OPERATIONS // ", breadLeaf, headerTitle, function()
+		closeOverlay()
+	end)
+	local box = Instance.new("Frame")
+	box.Size = UDim2.new(1, 0, 0, 270)
+	box.Position = UDim2.fromOffset(0, 76)
+	box.BackgroundColor3 = COL_SMOKE
+	box.BackgroundTransparency = 0.54
+	box.BorderSizePixel = 0
+	box.ZIndex = 15
+	box.Parent = pg
+	addHairline(box, COL_BORDER, 0.76, 1)
+
+	local lbl = makeLabel(box, UDim2.new(1, -32, 1, -28), UDim2.fromOffset(16, 14), "", 14, COL_TEXT, FONT_BODY, Enum.TextXAlignment.Left)
+	lbl.TextWrapped = true
+	lbl.TextYAlignment = Enum.TextYAlignment.Top
+	lbl.ZIndex = 16
+
+	makeTacticalBtn(pg, UDim2.fromOffset(180, 40), UDim2.fromOffset(0, 362), "CLOSE", "OUTLINE", function()
+		closeOverlay()
+	end)
+	return lbl
+end
+
+local vanContentLbl = makeInfoPage("Van", "FLEET", "SERVICE VAN")
+local statsContentLbl = makeInfoPage("Stats", "TELEMETRY", "COMPANY STATS")
+local helpContentLbl = makeInfoPage("Help", "SOP", "FIELD GUIDE")
+
+-- ===== CENTERED FROSTED-GLASS DIAGNOSTICS CARD (Image 2 Style!) =====
+local reportBackdrop = Instance.new("Frame")
+reportBackdrop.Name = "DiagnosticsGlassOverlay"
+reportBackdrop.Size = UDim2.fromScale(1, 1)
+reportBackdrop.BackgroundColor3 = Color3.fromRGB(10, 16, 20)
+reportBackdrop.BackgroundTransparency = 0.62
+reportBackdrop.BorderSizePixel = 0
+reportBackdrop.Visible = false
+reportBackdrop.ZIndex = 20
+reportBackdrop.Parent = gui
+
+local reportCard = Instance.new("Frame")
+reportCard.Name = "FrostedDiagnosticsCard"
+reportCard.Size = UDim2.fromOffset(510, 478)
+reportCard.AnchorPoint = Vector2.new(0.5, 0.5)
+reportCard.Position = UDim2.fromScale(0.5, 0.5)
+reportCard.BackgroundColor3 = COL_GLASS
+reportCard.BackgroundTransparency = 0.36
+reportCard.BorderSizePixel = 0
+reportCard.ZIndex = 21
+reportCard.Parent = reportBackdrop
+addHairline(reportCard, COL_BORDER, 0.50, 1)
+addGlassGradient(reportCard)
+
+local reportTitleLbl = makeLabel(reportCard, UDim2.new(1, -60, 0, 34), UDim2.fromOffset(30, 14), "DIAGNOSTICS", 18, COL_TEXT, FONT_HDR, Enum.TextXAlignment.Center)
+reportTitleLbl.ZIndex = 22
+
+local repCloseBtn = Instance.new("TextButton")
+repCloseBtn.Size = UDim2.fromOffset(30, 30)
+repCloseBtn.AnchorPoint = Vector2.new(1, 0)
+repCloseBtn.Position = UDim2.new(1, -12, 0, 12)
+repCloseBtn.BackgroundTransparency = 1
+repCloseBtn.Text = "×"
+repCloseBtn.TextSize = 24
+repCloseBtn.Font = FONT_BODY
+repCloseBtn.TextColor3 = COL_MUTED
+repCloseBtn.Modal = true
+repCloseBtn.AutoButtonColor = false
+repCloseBtn.ZIndex = 23
+repCloseBtn.Parent = reportCard
+repCloseBtn.MouseEnter:Connect(function()
+	repCloseBtn.TextColor3 = COL_TEXT
+end)
+repCloseBtn.MouseLeave:Connect(function()
+	repCloseBtn.TextColor3 = COL_MUTED
+end)
+repCloseBtn.MouseButton1Click:Connect(function()
+	closeReportCard()
+end)
+
+makeDivider(reportCard, UDim2.fromOffset(24, 54), UDim2.new(1, -48, 0, 1), 0.78)
+local rmScore = makeLabel(reportCard, UDim2.new(1, -48, 0, 28), UDim2.fromOffset(24, 66), "100% — GOOD SERVICE", 20, COL_OK, FONT_HDR, Enum.TextXAlignment.Center)
+rmScore.ZIndex = 22
+
+local rmList = makeLabel(reportCard, UDim2.new(1, -56, 0, 256), UDim2.fromOffset(28, 102), "", 12, COL_TEXT, FONT_MONO, Enum.TextXAlignment.Left)
+rmList.TextWrapped = true
+rmList.TextYAlignment = Enum.TextYAlignment.Top
+rmList.ZIndex = 22
+
+makeDivider(reportCard, UDim2.fromOffset(24, 368), UDim2.new(1, -48, 0, 1), 0.76)
+
+-- Image 2 style horizontal stat strip (`BASE $140   TIP +$35   REP +10`)
+local rmSummary = makeLabel(reportCard, UDim2.new(1, -48, 0, 26), UDim2.fromOffset(24, 378), "", 13, Color3.fromRGB(246, 224, 152), FONT_HDR, Enum.TextXAlignment.Center)
+rmSummary.ZIndex = 22
+
+local rmActionBtn = makeTacticalBtn(reportCard, UDim2.fromOffset(170, 36), UDim2.new(1, -194, 1, -52), "SUBMIT JOB", "AMBER", function()
+	Net.getEvent("RequestAction"):FireServer("SUBMIT_JOB")
+end)
+rmActionBtn.ZIndex = 23
+
+local rmDismissBtn = makeTacticalBtn(reportCard, UDim2.fromOffset(130, 36), UDim2.new(0, 24, 1, -52), "CLOSE", "OUTLINE", function()
+	closeReportCard()
+end)
+rmDismissBtn.ZIndex = 23
+
+-- ===== CURSOR & BLUR SYNCHRONIZATION =====
+local function syncCursorState()
+	local zoomActive = WorkZoomController.isActive()
+	local chatActive = DialogueController.isActive()
+	local anyOverlay = overlayRoot.Visible or reportBackdrop.Visible
+	local free = cursorUnlocked or anyOverlay or zoomActive or chatActive
+	cursorUnlockBtn.Visible = free
+	UserInputService.MouseIconEnabled = free or (not settings.FirstPerson)
+	crosshair.Visible = settings.Crosshair and not free
+	hudLayer.Visible = not anyOverlay and not zoomActive
+	setBlurEnabled(anyOverlay, if overlayRoot.Visible then 18 else 14)
+end
+
+closeReportCard = function()
+	reportBackdrop.Visible = false
 	syncCursorState()
 end
 
+closeOverlay = function()
+	overlayRoot.Visible = false
+	syncCursorState()
+end
+
+-- ===== DATA POPULATORS =====
 local function refreshShopStock()
 	if not snapshot then
 		return
@@ -678,12 +1051,12 @@ local function refreshShopStock()
 	for _, id in ipairs(Items.Order) do
 		local lbl = shopStockLabels[id]
 		if lbl then
-			lbl.Text = "Branch Stock: " .. tostring(snapshot.BranchStock[id] or 0)
+			lbl.Text = "BRANCH STOCK: " .. tostring(snapshot.BranchStock[id] or 0)
 		end
 	end
 end
 
-local function populateTicketModal()
+local function populateDispatchPage()
 	if not snapshot then
 		return
 	end
@@ -691,9 +1064,9 @@ local function populateTicketModal()
 	local active = snapshot.ActiveTicket
 	local ticket = active or pending
 	if not ticket then
-		tmBadge.Text = "DISPATCH IDLE"
-		tmTitle.Text = "No Tickets Waiting"
-		tmMeta.Text = "ByteLink Fiber • Brgy. San Isidro"
+		tmBadge.Text = "DISPATCH // STANDBY"
+		tmTitle.Text = "NO TICKETS WAITING"
+		tmMeta.Text = "BYTELINK FIBER • BRGY. SAN ISIDRO"
 		tmSummary.Text = "New phone calls and walk-in clients will arrive automatically in a few seconds."
 		tmReq.Text = ""
 		tmPay.Text = ""
@@ -702,9 +1075,9 @@ local function populateTicketModal()
 		return
 	end
 	local sourceTag = if ticket.Source == "PHONE" then "PHONE CALL" else "WALK-IN CLIENT"
-	tmBadge.Text = if active then "ACTIVE JOB  •  " .. sourceTag else "INCOMING TICKET  •  " .. sourceTag
-	tmTitle.Text = ticket.Title
-	tmMeta.Text = ticket.ClientName .. "  •  " .. ticket.Address .. "  •  SLA: " .. ticket.SLASeconds .. "s"
+	tmBadge.Text = if active then ("ACTIVE JOB  //  " .. sourceTag) else ("INCOMING TICKET  //  " .. sourceTag)
+	tmTitle.Text = ticket.Title:upper()
+	tmMeta.Text = string.format("%s  •  %s  •  SLA: %ds", ticket.ClientName:upper(), ticket.Address:upper(), ticket.SLASeconds)
 	tmSummary.Text = ticket.Summary
 
 	local reqLines: { string } = {}
@@ -716,18 +1089,18 @@ local function populateTicketModal()
 			table.insert(reqLines, "• " .. qty .. "x " .. Items.Defs[id].ShortName)
 		end
 	end
-	local reqText = "Gear Needed: " .. (if #reqLines > 0 then table.concat(reqLines, "   ") else "None (reseat loose cables)")
+	local reqText = "REQUIRED GEAR: " .. (if #reqLines > 0 then table.concat(reqLines, "   ") else "None (reseat loose cables)")
 	if totalReq > snapshot.CarryLimit then
-		reqText ..= "\nTip: Open rear van doors [E] & load extra gear!"
+		reqText ..= "\nTIP: Open rear van doors [E] & load extra gear into the Service Van."
 	end
 	tmReq.Text = reqText
-	tmPay.Text = string.format("Payout: $%s   |   Good Service Tip: +$%s", formatNumber(ticket.BasePayout), formatNumber(ticket.MaxTip))
+	tmPay.Text = string.format("BASE PAYOUT: $%s    |    GOOD SERVICE TIP: +$%s", formatNumber(ticket.BasePayout), formatNumber(ticket.MaxTip))
 
 	if active then
 		tmPrimaryBtn.Visible = true
-		tmPrimaryBtn.Text = "RUN TEST"
+		tmPrimaryBtn.Text = "RUN DIAGNOSTIC TEST"
 		tmSecondaryBtn.Visible = true
-		tmSecondaryBtn.Text = "ABANDON (-8)"
+		tmSecondaryBtn.Text = "ABANDON (-8 REP)"
 	else
 		tmPrimaryBtn.Visible = true
 		tmPrimaryBtn.Text = "ACCEPT TICKET"
@@ -735,59 +1108,76 @@ local function populateTicketModal()
 	end
 end
 
-openModalByName = function(name: string)
-	if name == "Settings" then
-		showModalFrame(settingsOuter)
-	elseif name == "Shop" then
-		refreshShopStock()
-		showModalFrame(shopOuter)
-	elseif name == "Ticket" then
-		populateTicketModal()
-		showModalFrame(ticketOuter)
-	elseif name == "Van" then
-		infoTitleLbl.Text = "Service Van"
-		local cargo = if snapshot then snapshot.VanCargoCount else 0
-		local limit = if snapshot then snapshot.VanCargoLimit else 10
-		local lad = if snapshot and snapshot.HasLadder then "Carried in Hotbar" elseif snapshot and snapshot.LadderPlaced then "Placed at Utility Pole" else "Stowed on Van Roof [G]"
-		infoContentLbl.Text = string.format(
-			"Basic Service Van (Lv.%d)\n\nCargo Rack: %d / %d items\nExtension Ladder: %s\n\nControls:\n• [E] Front Door — Drive Van (Watch for Jeepneys & Trikes!)\n• [F] or [Space] — Exit Van\n• [E] Rear Doors — Open / Close Cargo\n• [G] Roof Rack — Take / Stow Ladder",
-			if snapshot then snapshot.VanLevel else 1,
-			cargo,
-			limit,
-			lad
-		)
-		showModalFrame(infoOuter)
-	elseif name == "Stats" then
-		infoTitleLbl.Text = "Company Stats"
-		local cash = if snapshot then snapshot.Cash else 0
-		local rep = if snapshot then snapshot.Reputation else 0
-		local jobs = if snapshot then snapshot.JobsCompleted else 0
-		infoContentLbl.Text = string.format(
-			"ByteLink Fiber • Brgy. San Isidro\n\nCompany Cash: $%s\nReputation: %s ★\nJobs Completed: %d\nBuild Version: v%s\n\nTip: Aim for 80%%+ service quality (all cables + PC & TV LAN + on-time SLA) to earn client tips!",
-			formatNumber(cash),
-			formatNumber(rep),
-			jobs,
-			Constants.VERSION
-		)
-		showModalFrame(infoOuter)
-	elseif name == "Help" then
-		infoTitleLbl.Text = "Field Guide"
-		infoContentLbl.Text =
-			'Quick Tech Workflow:\n1. Answer Phone or Talk [E] to Walk-In Friend entering Office\n2. Grab Gear off Shelves [E] & Yellow Ladder off Van Roof [G]\n3. Drive down Maple St to Lot 2, Lot 4, or Lot 8\n4. Shout "Ayo! Tao po!" [E] at Client Gate so they open up!\n5. Place Ladder at Poste NAP-01/02/03 [E], Climb & Patch Fiber [R]\n6. Wire ONT, Power, WAN, PC LAN & TV LAN, then Submit [F]!\n\nTalk [E] to any Neighbor or buy Merienda speed boosts! [LCtrl] Cursor.'
-		showModalFrame(infoOuter)
+local function populateInfoPages()
+	local cargo = if snapshot then snapshot.VanCargoCount else 0
+	local limit = if snapshot then snapshot.VanCargoLimit else 10
+	local lad = if snapshot and snapshot.HasLadder
+		then "Carried in Hotbar"
+		elseif snapshot and snapshot.LadderPlaced then "Placed at Utility Pole"
+		else "Stowed on Van Roof [G]"
+	vanContentLbl.Text = string.format(
+		"BASIC SERVICE VAN (LV.%d)\n\nCargo Rack Capacity:  %d / %d items\nExtension Ladder:  %s\n\nVEHICLE CONTROLS:\n• [E] Front Door — Enter & Drive Service Van (Yield to Jeepneys & Tricycles!)\n• [F] or [Space] — Exit Driver Seat\n• [E] Rear Cargo Doors — Open / Close Cargo Bay\n• [G] Roof Rack — Take / Stow Yellow Extension Ladder",
+		if snapshot then snapshot.VanLevel else 1,
+		cargo,
+		limit,
+		lad
+	)
+
+	local cash = if snapshot then snapshot.Cash else 0
+	local rep = if snapshot then snapshot.Reputation else 0
+	local jobs = if snapshot then snapshot.JobsCompleted else 0
+	statsContentLbl.Text = string.format(
+		"BYTELINK FIBER • BRGY. SAN ISIDRO BRANCH\n\nCompany Cash:  $%s\nBarangay Reputation:  %s ★\nCompleted Jobs:  %d\nSoftware Build:  v%s\n\nSERVICE RATING GUIDE:\nAchieve 80%%+ quality (ONT, Fiber Drop, Power, WAN, Office PC LAN1, Smart TV LAN2, and on-time SLA) to earn generous homeowner tips and raise Barangay Reputation!",
+		formatNumber(cash),
+		formatNumber(rep),
+		jobs,
+		Constants.VERSION
+	)
+
+	helpContentLbl.Text =
+		'FIELD TECHNICIAN SOP (BRGY. SAN ISIDRO):\n\n1. Answer Reception Phone [E] or Talk [E] to Walk-In Client entering the Branch.\n2. Pick up ONT, Router & Cables from Shelves [E] and grab Extension Ladder [G].\n3. Drive down Maple St to Lot 2 (West), Lot 4 (Center), or Lot 8 (East).\n4. Press [E] to Shout "Ayo! Tao po!" at the client gate so they welcome you in.\n5. Place Ladder under Poste NAP-01 / 02 / 03 [E], climb up & patch Fiber [R].\n6. Wire ONT, Power, WAN, PC LAN1 & Smart TV LAN2 up close, then Submit [F].\n\nBonus: Talk [E] to neighbors or buy Merienda at Sari-Sari / Panaderia for a speed boost!'
+end
+
+openOverlayTab = function(tabId: string)
+	if DialogueController.isActive() then
+		DialogueController.close(true)
 	end
+	reportBackdrop.Visible = false
+	activeTabId = tabId
+
+	for id, row in pairs(navRowState) do
+		local isSelected = (id == tabId)
+		row.Bar.Visible = isSelected
+		row.Btn.BackgroundTransparency = if isSelected then 0.84 else 1
+		row.Label.TextColor3 = if isSelected then COL_TEXT else COL_MUTED
+	end
+	for id, page in pairs(contentPages) do
+		page.Visible = (id == tabId)
+	end
+
+	refreshShopStock()
+	populateDispatchPage()
+	populateInfoPages()
+
+	overlayRoot.Visible = true
+	syncCursorState()
 end
 
 local function openReportModal(report: Types.JobReport)
-	reportTitleLbl.Text = if report.IsPreview then "Diagnostics" else "Job Complete"
-	local col = Color3.fromRGB(98, 236, 154)
+	if DialogueController.isActive() then
+		DialogueController.close(true)
+	end
+	overlayRoot.Visible = false
+	reportTitleLbl.Text = if report.IsPreview then "CONNECTION DIAGNOSTICS" else "JOB COMPLETE"
+
+	local col = COL_OK
 	if report.Rating == "PASS" then
-		col = Color3.fromRGB(248, 218, 108)
+		col = COL_AMBER
 	elseif report.Rating == "BAD" or report.Rating == "ABANDONED" then
-		col = Color3.fromRGB(242, 104, 118)
+		col = COL_ERR
 	end
 	rmScore.TextColor3 = col
-	rmScore.Text = string.format("%d%%  —  %s SERVICE (%s)", report.Quality, report.Rating, report.ClientName)
+	rmScore.Text = string.format("%d%%  —  %s SERVICE (%s)", report.Quality, report.Rating, report.ClientName:upper())
 
 	local lines: { string } = {}
 	for _, d in ipairs(report.Diagnostics) do
@@ -797,15 +1187,28 @@ local function openReportModal(report: Types.JobReport)
 	rmList.Text = table.concat(lines, "\n")
 
 	if report.IsPreview then
-		rmSummary.Text = string.format("Projected: $%s (Tip +$%s)  |  Rep: %+d", formatNumber(report.TotalCashDelta), formatNumber(report.TipBonus), report.RepDelta)
+		rmSummary.Text = string.format(
+			"PROJECTED $%s    •    TIP +$%s    •    REP %+d",
+			formatNumber(report.TotalCashDelta),
+			formatNumber(report.TipBonus),
+			report.RepDelta
+		)
 		rmActionBtn.Visible = true
 	else
-		rmSummary.Text = string.format("Earned: $%s (Base $%s + Tip $%s)  |  Reputation: %+d", formatNumber(report.TotalCashDelta), formatNumber(report.BasePayout), formatNumber(report.TipBonus), report.RepDelta)
+		rmSummary.Text = string.format(
+			"BASE $%s    •    TIP +$%s    •    REP %+d",
+			formatNumber(report.BasePayout),
+			formatNumber(report.TipBonus),
+			report.RepDelta
+		)
 		rmActionBtn.Visible = false
 	end
-	showModalFrame(reportOuter)
+
+	reportBackdrop.Visible = true
+	syncCursorState()
 end
 
+-- Button Actions
 tmPrimaryBtn.MouseButton1Click:Connect(function()
 	if not snapshot then
 		return
@@ -814,19 +1217,15 @@ tmPrimaryBtn.MouseButton1Click:Connect(function()
 		Net.getEvent("RequestAction"):FireServer("TEST_JOB")
 	elseif snapshot.PendingTicket then
 		Net.getEvent("RequestAction"):FireServer("ACCEPT_TICKET")
-		closeAllModals()
+		closeOverlay()
 	end
 end)
 
 tmSecondaryBtn.MouseButton1Click:Connect(function()
 	if snapshot and snapshot.ActiveTicket then
 		Net.getEvent("RequestAction"):FireServer("ABANDON_TICKET")
-		closeAllModals()
+		closeOverlay()
 	end
-end)
-
-rmActionBtn.MouseButton1Click:Connect(function()
-	Net.getEvent("RequestAction"):FireServer("SUBMIT_JOB")
 end)
 
 -- ===== HUD REFRESH =====
@@ -834,24 +1233,35 @@ local function refreshHUD()
 	if not snapshot then
 		return
 	end
-	cashValLbl.Text = formatNumber(snapshot.Cash)
-	repValLbl.Text = formatNumber(snapshot.Reputation)
-	jobsValLbl.Text = tostring(snapshot.JobsCompleted) .. " Jobs"
+	local cashTxt = formatNumber(snapshot.Cash)
+	local repTxt = formatNumber(snapshot.Reputation)
+	cashValLbl.Text = cashTxt
+	repValLbl.Text = repTxt
+	jobsValLbl.Text = tostring(snapshot.JobsCompleted)
+	ovCashLbl.Text = "$" .. cashTxt
+	ovRepLbl.Text = string.format("%s REP • %d JOBS", repTxt, snapshot.JobsCompleted)
 	ticketDot.Visible = (snapshot.PendingTicket ~= nil) or (snapshot.ActiveTicket ~= nil)
 	refreshShopStock()
+	if overlayRoot.Visible then
+		populateDispatchPage()
+		populateInfoPages()
+	end
 
 	if snapshot.ActiveTicket then
-		local gateHint = if snapshot.GateUnlocked then snapshot.ActiveTicket.Address else ('Shout "Ayo!" @ ' .. snapshot.ActiveTicket.Address)
-		activeBannerLbl.Text = "JOB: " .. snapshot.ActiveTicket.Title .. "  •  " .. gateHint
-		activeBannerLbl.TextColor3 = Color3.fromRGB(130, 224, 255)
+		objBreadcrumbLbl.Text = if snapshot.GateUnlocked
+			then ("ACTIVE JOB // " .. snapshot.ActiveTicket.Address:upper())
+			else ('SHOUT "AYO!" // ' .. snapshot.ActiveTicket.Address:upper())
+		objBreadcrumbLbl.TextColor3 = COL_AMBER
+		objMainLbl.Text = snapshot.ActiveTicket.Title:upper()
 	elseif snapshot.PendingTicket then
-		local who = snapshot.PendingTicket.ClientName
-		local where = if snapshot.PendingTicket.Source == "PHONE" then "Phone Call" else "Walk-In"
-		activeBannerLbl.Text = string.format("NEW %s from %s  •  [E] Desk or [J]", where, who)
-		activeBannerLbl.TextColor3 = Color3.fromRGB(248, 224, 132)
+		local src = if snapshot.PendingTicket.Source == "PHONE" then "INCOMING CALL" else "WALK-IN CLIENT"
+		objBreadcrumbLbl.Text = "DISPATCH // " .. src
+		objBreadcrumbLbl.TextColor3 = COL_AMBER
+		objMainLbl.Text = snapshot.PendingTicket.ClientName:upper() .. " — [E] DESK OR [J]"
 	else
-		activeBannerLbl.Text = "Dispatch Idle  •  [LCtrl] Cursor  •  [J] Jobs"
-		activeBannerLbl.TextColor3 = COL_MUTED
+		objBreadcrumbLbl.Text = "DISPATCH // STANDBY"
+		objBreadcrumbLbl.TextColor3 = COL_MUTED
+		objMainLbl.Text = "WAITING FOR CLIENT REQUEST"
 	end
 end
 
@@ -886,8 +1296,8 @@ RunService.RenderStepped:Connect(function()
 			clientTicketStart = os.clock()
 		end
 		local remaining = math.max(0, math.floor(t.SLASeconds - (os.clock() - clientTicketStart)))
-		local stepHint = if snapshot.GateUnlocked then t.Address else ('Shout "Ayo!" @ ' .. t.Address)
-		activeBannerLbl.Text = string.format("JOB: %s  •  %s  •  SLA: %ds", t.Title, stepHint, remaining)
+		local prefix = if snapshot.GateUnlocked then t.Address:upper() else ('SHOUT "AYO!" @ ' .. t.Address:upper())
+		objBreadcrumbLbl.Text = string.format("%s  //  SLA %ds", prefix, remaining)
 	else
 		lastActiveId = nil
 	end
@@ -906,17 +1316,27 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 	local kc = input.KeyCode
 	if kc == Enum.KeyCode.J then
-		if modalDim.Visible then
-			closeAllModals()
+		if overlayRoot.Visible and activeTabId == "Dispatch" then
+			closeOverlay()
 		else
-			openModalByName("Ticket")
+			openOverlayTab("Dispatch")
+		end
+	elseif kc == Enum.KeyCode.M then
+		if overlayRoot.Visible then
+			closeOverlay()
+		else
+			openOverlayTab("Settings")
 		end
 	elseif kc == Enum.KeyCode.LeftControl or kc == Enum.KeyCode.Tab then
 		cursorUnlocked = not cursorUnlocked
 		syncCursorState()
 		showToast("info", if cursorUnlocked then "Cursor freed — click HUD buttons ([LCtrl] to lock)" else "Cursor locked & hidden")
-	elseif kc == Enum.KeyCode.Escape and modalDim.Visible then
-		closeAllModals()
+	elseif kc == Enum.KeyCode.Escape then
+		if reportBackdrop.Visible then
+			closeReportCard()
+		elseif overlayRoot.Visible then
+			closeOverlay()
+		end
 	elseif kc == Enum.KeyCode.F and currentSeat then
 		Net.getEvent("RequestAction"):FireServer("EXIT_VAN")
 	end
@@ -933,20 +1353,18 @@ Net.getEvent("Notification").OnClientEvent:Connect(function(payload: { Kind: str
 end)
 
 Net.getEvent("ShowTicketModal").OnClientEvent:Connect(function()
-	openModalByName("Ticket")
+	openOverlayTab("Dispatch")
 end)
 
 Net.getEvent("JobReport").OnClientEvent:Connect(function(report: Types.JobReport)
 	openReportModal(report)
 end)
 
--- Initialize transparent frosted-glass NPC conversation UI
+-- Initialize matching frosted-glass NPC conversation UI
 DialogueController.init(gui, function(chatActive: boolean)
-	if chatActive and modalDim.Visible then
-		for _, m in pairs(allModals) do
-			m.Visible = false
-		end
-		modalDim.Visible = false
+	if chatActive then
+		overlayRoot.Visible = false
+		reportBackdrop.Visible = false
 	end
 	syncCursorState()
 end)
@@ -954,21 +1372,18 @@ end)
 -- Initialize detailed close-up zoom workstation controller
 WorkZoomController.init(gui, function(zoomActive: boolean)
 	if zoomActive then
-		closeAllModals()
+		overlayRoot.Visible = false
+		reportBackdrop.Visible = false
 		DialogueController.close(true)
 	end
-	topBar.Visible = not zoomActive
-	activeBanner.Visible = not zoomActive
-	leftBtn.Visible = not zoomActive
-	rightStack.Visible = not zoomActive
 	syncCursorState()
 	pcall(function()
 		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, not zoomActive)
 	end)
 end)
 
--- Start with cursor cleanly locked & hidden in first person
+-- Start cleanly locked & hidden in first-person
 syncCursorState()
 
 Net.getEvent("ClientReady"):FireServer()
-print("[WiFi Service Simulator] Client v" .. Constants.VERSION .. " (Simple Translucent Glass HUD) ready.")
+print("[WiFi Service Simulator] Client v" .. Constants.VERSION .. " (Tactical Smoked-Glass HUD) ready.")
