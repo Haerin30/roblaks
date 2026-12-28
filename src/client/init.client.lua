@@ -350,7 +350,7 @@ activeBanner.BackgroundTransparency = 0.48
 activeBanner.Parent = gui
 addCorner(activeBanner, 14)
 addStroke(activeBanner, COL_BORDER, 1.0, 0.82)
-local activeBannerLbl = makeText(activeBanner, UDim2.new(1, -24, 1, 0), UDim2.fromOffset(12, 0), "Waiting for client call...  •  [Tab] Cursor  •  [J] Jobs", 12, Color3.fromRGB(228, 234, 244), FONT_BODY, Enum.TextXAlignment.Center)
+local activeBannerLbl = makeText(activeBanner, UDim2.new(1, -24, 1, 0), UDim2.fromOffset(12, 0), "Waiting for client call...  •  [LCtrl] Cursor  •  [J] Jobs", 12, Color3.fromRGB(228, 234, 244), FONT_BODY, Enum.TextXAlignment.Center)
 
 -- ===== LEFT-EDGE CIRCULAR BUTTON (Same position!) =====
 local leftBtn, ticketDot = makeCircleIconButton(
@@ -463,13 +463,21 @@ modalDim.Parent = gui
 
 local allModals: { [string]: Frame } = {}
 
+-- Central cursor lock/free + auto-hide controller
+local function syncCursorState()
+	local zoomActive = WorkZoomController.isActive()
+	local free = cursorUnlocked or modalDim.Visible or zoomActive
+	cursorUnlockBtn.Visible = free
+	UserInputService.MouseIconEnabled = free or (not settings.FirstPerson)
+	crosshair.Visible = settings.Crosshair and not free
+end
+
 local function closeAllModals()
 	for _, m in pairs(allModals) do
 		m.Visible = false
 	end
 	modalDim.Visible = false
-	cursorUnlockBtn.Visible = cursorUnlocked
-	crosshair.Visible = settings.Crosshair and not cursorUnlocked
+	syncCursorState()
 end
 
 -- ===== 1. SETTINGS MODAL =====
@@ -535,11 +543,12 @@ end)
 addSettingsToggleRow(3, "First-Person Lock", settings.FirstPerson, function(v)
 	settings.FirstPerson = v
 	player.CameraMode = if v then Enum.CameraMode.LockFirstPerson else Enum.CameraMode.Classic
+	syncCursorState()
 	showToast("info", if v then "Camera: First-Person Lock" else "Camera: Free / 3rd Person")
 end)
 addSettingsToggleRow(4, "Crosshair", settings.Crosshair, function(v)
 	settings.Crosshair = v
-	crosshair.Visible = v and not modalDim.Visible and not cursorUnlocked
+	syncCursorState()
 end)
 
 -- ===== 2. TICKET DISPATCH MODAL =====
@@ -651,8 +660,7 @@ local function showModalFrame(frame: Frame)
 	end
 	modalDim.Visible = true
 	frame.Visible = true
-	cursorUnlockBtn.Visible = true
-	crosshair.Visible = false
+	syncCursorState()
 end
 
 local function refreshShopStock()
@@ -757,7 +765,7 @@ openModalByName = function(name: string)
 	elseif name == "Help" then
 		infoTitleLbl.Text = "Field Guide"
 		infoContentLbl.Text =
-			"Quick Tech Workflow:\n1. Answer Phone / Walk-In Friend at Desk [E]\n2. Grab ONT, Router & Cables off Shelves [E]\n3. Take Yellow Ladder from Van Roof [G]\n4. Drive to Lot 4, Maple St [E / WASD / F]\n5. Place Ladder under Poste NAP-01 [E], Climb & Patch Fiber [E / R]\n6. Wire ONT, Power, WAN, PC LAN & TV LAN up close\n7. Test [E] & Submit [F] at Job Tablet!\n\nPress [Tab] anytime to unlock mouse cursor."
+			"Quick Tech Workflow:\n1. Answer Phone / Walk-In Friend at Desk [E]\n2. Grab ONT, Router & Cables off Shelves [E]\n3. Take Yellow Ladder from Van Roof [G]\n4. Drive to Lot 4, Maple St [E / WASD / F]\n5. Place Ladder under Poste NAP-01 [E], Climb & Patch Fiber [E / R]\n6. Wire ONT, Power, WAN, PC LAN & TV LAN up close\n7. Test [E] & Submit [F] at Job Tablet!\n\nPress [Left Ctrl] or [Tab] anytime to free/lock cursor."
 		showModalFrame(infoOuter)
 	end
 end
@@ -833,7 +841,7 @@ local function refreshHUD()
 		activeBannerLbl.Text = string.format("NEW %s from %s  •  [E] Desk or [J]", where, who)
 		activeBannerLbl.TextColor3 = Color3.fromRGB(248, 224, 132)
 	else
-		activeBannerLbl.Text = "Dispatch Idle  •  [Tab] Cursor  •  [J] Jobs"
+		activeBannerLbl.Text = "Dispatch Idle  •  [LCtrl] Cursor  •  [J] Jobs"
 		activeBannerLbl.TextColor3 = COL_MUTED
 	end
 end
@@ -869,7 +877,7 @@ RunService.RenderStepped:Connect(function()
 			clientTicketStart = os.clock()
 		end
 		local remaining = math.max(0, math.floor(t.SLASeconds - (os.clock() - clientTicketStart)))
-		activeBannerLbl.Text = string.format("JOB: %s  •  SLA: %ds  •  [Tab] Cursor", t.Title, remaining)
+		activeBannerLbl.Text = string.format("JOB: %s  •  SLA: %ds  •  [LCtrl] Cursor", t.Title, remaining)
 	else
 		lastActiveId = nil
 	end
@@ -893,11 +901,10 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 		else
 			openModalByName("Ticket")
 		end
-	elseif kc == Enum.KeyCode.Tab then
+	elseif kc == Enum.KeyCode.LeftControl or kc == Enum.KeyCode.Tab then
 		cursorUnlocked = not cursorUnlocked
-		cursorUnlockBtn.Visible = cursorUnlocked or modalDim.Visible
-		crosshair.Visible = settings.Crosshair and not cursorUnlocked and not modalDim.Visible
-		showToast("info", if cursorUnlocked then "Cursor unlocked — click HUD buttons ([Tab] to lock)" else "Cursor locked to First-Person")
+		syncCursorState()
+		showToast("info", if cursorUnlocked then "Cursor freed — click HUD buttons ([LCtrl] to lock)" else "Cursor locked & hidden")
 	elseif kc == Enum.KeyCode.Escape and modalDim.Visible then
 		closeAllModals()
 	elseif kc == Enum.KeyCode.F and currentSeat then
@@ -932,11 +939,14 @@ WorkZoomController.init(gui, function(zoomActive: boolean)
 	activeBanner.Visible = not zoomActive
 	leftBtn.Visible = not zoomActive
 	rightStack.Visible = not zoomActive
-	crosshair.Visible = (not zoomActive) and settings.Crosshair and not cursorUnlocked
+	syncCursorState()
 	pcall(function()
 		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Backpack, not zoomActive)
 	end)
 end)
+
+-- Start with cursor cleanly locked & hidden in first person
+syncCursorState()
 
 Net.getEvent("ClientReady"):FireServer()
 print("[WiFi Service Simulator] Client v" .. Constants.VERSION .. " (Simple Translucent Glass HUD) ready.")

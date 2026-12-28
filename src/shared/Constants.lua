@@ -1,7 +1,7 @@
 --!strict
 local Constants = {}
 
-Constants.VERSION = "0.1.8"
+Constants.VERSION = "0.1.9"
 Constants.GAME_NAME = "WiFi Service Simulator"
 
 Constants.STARTING_CASH = 300
