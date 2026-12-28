@@ -34,14 +34,13 @@ export type WorkZoomPayload = {
 
 local WorkZoomController = {}
 
-local COL_OUTLINE = Color3.fromRGB(14, 10, 32)
-local COL_INNER_TOP = Color3.fromRGB(30, 22, 68)
-local COL_INNER_BOT = Color3.fromRGB(17, 13, 42)
-local COL_RIM_TOP = Color3.fromRGB(154, 72, 255)
-local COL_RIM_BOT = Color3.fromRGB(88, 28, 206)
-local COL_CLOSE_RED = Color3.fromRGB(246, 94, 114)
-local FONT_TITLE = Enum.Font.FredokaOne
-local FONT_BODY = Enum.Font.GothamBold
+local COL_GLASS = Color3.fromRGB(16, 19, 26)
+local COL_BORDER = Color3.fromRGB(255, 255, 255)
+local COL_TEXT = Color3.fromRGB(242, 245, 250)
+local COL_MUTED = Color3.fromRGB(178, 188, 204)
+local COL_CLOSE_RED = Color3.fromRGB(235, 104, 118)
+local FONT_TITLE = Enum.Font.GothamBold
+local FONT_BODY = Enum.Font.GothamMedium
 
 local isZoomed = false
 local busySubmitting = false
@@ -68,27 +67,13 @@ local function addCorner(inst: GuiObject, r: number)
 	c.Parent = inst
 end
 
-local function addStroke(inst: GuiObject, col: Color3, thick: number)
+local function addStroke(inst: GuiObject, col: Color3, thick: number, transparency: number?)
 	local s = Instance.new("UIStroke")
 	s.Color = col
 	s.Thickness = thick
+	s.Transparency = transparency or 0.76
 	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 	s.Parent = inst
-end
-
-local function addTextStroke(lbl: Instance, thick: number)
-	local s = Instance.new("UIStroke")
-	s.Color = COL_OUTLINE
-	s.Thickness = thick
-	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
-	s.Parent = lbl
-end
-
-local function addGrad(inst: GuiObject, topC: Color3, botC: Color3)
-	local g = Instance.new("UIGradient")
-	g.Color = ColorSequence.new(topC, botC)
-	g.Rotation = 90
-	g.Parent = inst
 end
 
 local function makePlugPart(parent: Instance, name: string, size: Vector3, offset: CFrame, col: Color3, mat: Enum.Material?, shape: Enum.PartType?): Part
@@ -265,21 +250,20 @@ local function rebuildActionButtons(payload: WorkZoomPayload)
 		stepBadgeLbl.TextColor3 = Color3.fromRGB(255, 198, 86)
 
 		local crimpBtn = Instance.new("TextButton")
-		crimpBtn.Size = UDim2.fromOffset(270, 46)
+		crimpBtn.Size = UDim2.fromOffset(252, 40)
 		crimpBtn.AnchorPoint = Vector2.new(0.5, 0.5)
 		crimpBtn.Position = UDim2.fromScale(0.5, 0.5)
-		crimpBtn.BackgroundColor3 = Color3.new(1, 1, 1)
+		crimpBtn.BackgroundColor3 = Color3.fromRGB(238, 152, 48)
+		crimpBtn.BackgroundTransparency = 0.20
 		crimpBtn.Text = "STRIP & CRIMP CONNECTOR"
-		crimpBtn.TextSize = 18
+		crimpBtn.TextSize = 14
 		crimpBtn.Font = FONT_TITLE
 		crimpBtn.TextColor3 = Color3.new(1, 1, 1)
 		crimpBtn.Modal = true
 		crimpBtn.ZIndex = 25
 		crimpBtn.Parent = btnRow
-		addCorner(crimpBtn, 14)
-		addGrad(crimpBtn, Color3.fromRGB(255, 196, 68), Color3.fromRGB(224, 118, 28))
-		addStroke(crimpBtn, COL_OUTLINE, 2.8)
-		addTextStroke(crimpBtn, 2.0)
+		addCorner(crimpBtn, 10)
+		addStroke(crimpBtn, Color3.fromRGB(238, 152, 48), 1.2, 0.35)
 
 		crimpBtn.MouseButton1Click:Connect(function()
 			if busySubmitting then
@@ -307,21 +291,19 @@ local function rebuildActionButtons(payload: WorkZoomPayload)
 
 	for i, port in ipairs(payload.Ports) do
 		local b = Instance.new("TextButton")
-		b.Size = UDim2.fromOffset(btnW, 46)
+		b.Size = UDim2.fromOffset(btnW, 40)
 		b.Position = UDim2.fromOffset(startX + (i - 1) * (btnW + gap), 4)
-		b.BackgroundColor3 = Color3.new(1, 1, 1)
+		b.BackgroundColor3 = port.Color
+		b.BackgroundTransparency = 0.22
 		b.Text = port.Label
-		b.TextSize = 16
+		b.TextSize = 14
 		b.Font = FONT_TITLE
 		b.TextColor3 = Color3.new(1, 1, 1)
 		b.Modal = true
 		b.ZIndex = 25
 		b.Parent = btnRow
-		addCorner(b, 14)
-		local darker = port.Color:Lerp(Color3.new(0, 0, 0), 0.28)
-		addGrad(b, port.Color, darker)
-		addStroke(b, COL_OUTLINE, 2.8)
-		addTextStroke(b, 2.0)
+		addCorner(b, 10)
+		addStroke(b, port.Color, 1.2, 0.32)
 
 		b.MouseButton1Click:Connect(function()
 			if busySubmitting or not activePayload then
@@ -424,64 +406,49 @@ function WorkZoomController.init(parentGui: ScreenGui, stateCb: (boolean) -> ())
 	ub.Parent = parentGui
 	unlockBtn = ub
 
-	-- Glossy Purple-Rimmed Workstation Bar docked cleanly at bottom-center!
+	-- Minimal Translucent Glass Workstation Bar docked cleanly at bottom-center
 	local outer = Instance.new("Frame")
 	outer.Name = "WorkZoomPanel"
-	outer.Size = UDim2.fromOffset(572, 152)
+	outer.Size = UDim2.fromOffset(556, 146)
 	outer.AnchorPoint = Vector2.new(0.5, 1)
 	outer.Position = UDim2.new(0.5, 0, 1, -24)
-	outer.BackgroundColor3 = Color3.new(1, 1, 1)
+	outer.BackgroundColor3 = COL_GLASS
+	outer.BackgroundTransparency = 0.24
 	outer.Visible = false
 	outer.ZIndex = 20
 	outer.Parent = parentGui
-	addCorner(outer, 22)
-	addGrad(outer, COL_RIM_TOP, COL_RIM_BOT)
-	addStroke(outer, COL_OUTLINE, 3.2)
+	addCorner(outer, 16)
+	addStroke(outer, COL_BORDER, 1.2, 0.74)
 	panelOuter = outer
 
-	local body = Instance.new("Frame")
-	body.Size = UDim2.new(1, -14, 1, -14)
-	body.Position = UDim2.fromOffset(7, 7)
-	body.BackgroundColor3 = Color3.new(1, 1, 1)
-	body.ZIndex = 21
-	body.Parent = outer
-	addCorner(body, 17)
-	addGrad(body, COL_INNER_TOP, COL_INNER_BOT)
-	addStroke(body, Color3.fromRGB(78, 42, 156), 1.8)
-
-	-- Floating tilted title overlapping top-left rim (matches HUD style!)
 	local tLbl = Instance.new("TextLabel")
-	tLbl.Size = UDim2.fromOffset(360, 38)
-	tLbl.Position = UDim2.fromOffset(12, -22)
+	tLbl.Size = UDim2.new(1, -64, 0, 26)
+	tLbl.Position = UDim2.fromOffset(18, 12)
 	tLbl.BackgroundTransparency = 1
 	tLbl.Text = "Device Workstation"
-	tLbl.TextSize = 28
+	tLbl.TextSize = 17
 	tLbl.Font = FONT_TITLE
-	tLbl.TextColor3 = Color3.new(1, 1, 1)
+	tLbl.TextColor3 = COL_TEXT
 	tLbl.TextXAlignment = Enum.TextXAlignment.Left
-	tLbl.Rotation = -2
-	tLbl.ZIndex = 26
+	tLbl.ZIndex = 24
 	tLbl.Parent = outer
-	addTextStroke(tLbl, 3.2)
 	titleLbl = tLbl
 
-	-- Coral-red X cancel button overlapping top-right corner
 	local closeBtn = Instance.new("TextButton")
-	closeBtn.Size = UDim2.fromOffset(38, 38)
-	closeBtn.AnchorPoint = Vector2.new(0.5, 0.5)
-	closeBtn.Position = UDim2.new(1, -6, 0, 6)
+	closeBtn.Size = UDim2.fromOffset(30, 30)
+	closeBtn.AnchorPoint = Vector2.new(1, 0)
+	closeBtn.Position = UDim2.new(1, -12, 0, 10)
 	closeBtn.BackgroundColor3 = Color3.new(1, 1, 1)
-	closeBtn.Text = "X"
+	closeBtn.BackgroundTransparency = 0.88
+	closeBtn.Text = "×"
 	closeBtn.TextSize = 20
 	closeBtn.Font = FONT_TITLE
-	closeBtn.TextColor3 = Color3.new(1, 1, 1)
+	closeBtn.TextColor3 = COL_TEXT
 	closeBtn.Modal = true
 	closeBtn.ZIndex = 26
 	closeBtn.Parent = outer
-	addCorner(closeBtn, 19)
-	addGrad(closeBtn, Color3.fromRGB(255, 118, 134), COL_CLOSE_RED)
-	addStroke(closeBtn, COL_OUTLINE, 2.8)
-	addTextStroke(closeBtn, 2.0)
+	addCorner(closeBtn, 15)
+	addStroke(closeBtn, COL_BORDER, 1.0, 0.76)
 	closeBtn.MouseButton1Click:Connect(function()
 		if not busySubmitting then
 			closeZoom()
@@ -489,39 +456,37 @@ function WorkZoomController.init(parentGui: ScreenGui, stateCb: (boolean) -> ())
 	end)
 
 	local sLbl = Instance.new("TextLabel")
-	sLbl.Size = UDim2.new(1, -32, 0, 22)
-	sLbl.Position = UDim2.fromOffset(16, 16)
+	sLbl.Size = UDim2.new(1, -36, 0, 18)
+	sLbl.Position = UDim2.fromOffset(18, 40)
 	sLbl.BackgroundTransparency = 1
 	sLbl.Text = ""
-	sLbl.TextSize = 14
+	sLbl.TextSize = 12
 	sLbl.Font = FONT_BODY
-	sLbl.TextColor3 = Color3.fromRGB(224, 228, 250)
-	sLbl.TextXAlignment = Enum.TextXAlignment.Center
+	sLbl.TextColor3 = COL_MUTED
+	sLbl.TextXAlignment = Enum.TextXAlignment.Left
 	sLbl.ZIndex = 23
-	sLbl.Parent = body
-	addTextStroke(sLbl, 1.5)
+	sLbl.Parent = outer
 	subtitleLbl = sLbl
 
 	local bLbl = Instance.new("TextLabel")
-	bLbl.Size = UDim2.new(1, -32, 0, 20)
-	bLbl.Position = UDim2.fromOffset(16, 40)
+	bLbl.Size = UDim2.new(1, -36, 0, 18)
+	bLbl.Position = UDim2.fromOffset(18, 62)
 	bLbl.BackgroundTransparency = 1
 	bLbl.Text = ""
-	bLbl.TextSize = 13
+	bLbl.TextSize = 12
 	bLbl.Font = FONT_TITLE
-	bLbl.TextColor3 = Color3.fromRGB(124, 232, 255)
+	bLbl.TextColor3 = Color3.fromRGB(124, 224, 255)
 	bLbl.TextXAlignment = Enum.TextXAlignment.Center
 	bLbl.ZIndex = 23
-	bLbl.Parent = body
-	addTextStroke(bLbl, 1.6)
+	bLbl.Parent = outer
 	stepBadgeLbl = bLbl
 
 	local row = Instance.new("Frame")
-	row.Size = UDim2.new(1, -18, 0, 56)
-	row.Position = UDim2.fromOffset(9, 68)
+	row.Size = UDim2.new(1, -16, 0, 50)
+	row.Position = UDim2.fromOffset(8, 86)
 	row.BackgroundTransparency = 1
 	row.ZIndex = 23
-	row.Parent = body
+	row.Parent = outer
 	btnRow = row
 
 	UserInputService.InputBegan:Connect(function(input, gp)
